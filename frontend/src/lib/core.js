@@ -1,5 +1,5 @@
 import React from "react";
-import { Activity as ActivityIcon, Bot as BotIcon, Brain as BrainIcon, Building2 as Building2Icon, CalendarDays as CalendarDaysIcon, ChartColumn as ChartColumnIcon, ChartLine as ChartLineIcon, ClipboardCheck as ClipboardCheckIcon, Columns3 as Columns3Icon, Database as DatabaseIcon, FileChartColumnIncreasing as FileChartColumnIncreasingIcon, Gauge as GaugeIcon, History as HistoryIcon, Inbox as InboxIcon, LayoutDashboard as LayoutDashboardIcon, Lightbulb as LightbulbIcon, Linkedin as LinkedinIcon, ListChecks as ListChecksIcon, ListOrdered as ListOrderedIcon, ListPlus as ListPlusIcon, Mail as MailIcon, Megaphone as MegaphoneIcon, MessageSquareReply as MessageSquareReplyIcon, Network as NetworkIcon, Radar as RadarIcon, Radio as RadioIcon, Repeat as RepeatIcon, Send as SendIcon, Settings as SettingsIcon, Siren as SirenIcon, ShieldAlert as ShieldAlertIcon, ShieldCheck as ShieldCheckIcon, Sparkles as SparklesIcon, Target as TargetIcon, TrendingUp as TrendingUpIcon, UserSearch as UserSearchIcon, Users as UsersIcon, Workflow as WorkflowIcon } from "lucide-react";
+import { Activity as ActivityIcon, Settings2 as Settings2Icon, Bot as BotIcon, Brain as BrainIcon, Building2 as Building2Icon, CalendarDays as CalendarDaysIcon, ChartColumn as ChartColumnIcon, ChartLine as ChartLineIcon, ClipboardCheck as ClipboardCheckIcon, Columns3 as Columns3Icon, Database as DatabaseIcon, FileChartColumnIncreasing as FileChartColumnIncreasingIcon, Gauge as GaugeIcon, History as HistoryIcon, Inbox as InboxIcon, LayoutDashboard as LayoutDashboardIcon, Lightbulb as LightbulbIcon, Linkedin as LinkedinIcon, ListChecks as ListChecksIcon, ListOrdered as ListOrderedIcon, ListPlus as ListPlusIcon, Mail as MailIcon, Megaphone as MegaphoneIcon, MessageSquareReply as MessageSquareReplyIcon, Network as NetworkIcon, Radar as RadarIcon, Radio as RadioIcon, Repeat as RepeatIcon, Send as SendIcon, Settings as SettingsIcon, Siren as SirenIcon, ShieldAlert as ShieldAlertIcon, ShieldCheck as ShieldCheckIcon, Sparkles as SparklesIcon, Target as TargetIcon, TrendingUp as TrendingUpIcon, UserSearch as UserSearchIcon, Users as UsersIcon, Workflow as WorkflowIcon } from "lucide-react";
 import { defineField } from "./defineField.js";
 import { $L, $b, Aa, Ad, Ay, BB, Bc, CC, CD, CP, Cg, Cv, Cz, Db, EC, Ei, Ez, Fb, Go, Gs, HB, He, Hu, Js, Kf, Lb, Mj, OC, Ob, QB, Qa, Rj, SC, TC, Tg, Tv, Tz, UB, VB, Vo, WB, _C, _z, bC, ch, cz, fB, fC, fa, gB, gC, gi, jC, jD, kC, kP, lC, lc, lh, mB, pP, si, tz, vP, vr, vs, wC, wa, xn, yC, yn, zB } from "../data/seed.js";
 
@@ -439,6 +439,11 @@ const zj = [{
     icon: NetworkIcon,
     desc: "Every email agent, its role, status and performance"
   }, {
+    to: "/agents/setup",
+    label: "Agent Setup",
+    icon: Settings2Icon,
+    desc: "Each agent's role, tasks, skills and tool access"
+  }, {
     to: "/agents/activity",
     label: "Agent Activity",
     icon: ActivityIcon,
@@ -488,7 +493,7 @@ function H0(e, t, n = false) {
   } else if (t === "/") {
     return e.startsWith("/outreach/campaigns/");
   } else if (t === "/agents") {
-    return /^\/agents\/(?!approvals|activity)/.test(e);
+    return /^\/agents\/(?!approvals|activity|setup)/.test(e);
   } else if (t === "/events") {
     return e.startsWith("/events/");
   } else if (t === "/luma/events") {

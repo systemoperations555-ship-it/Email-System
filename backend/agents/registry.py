@@ -1,17 +1,52 @@
-"""Agent registry: the one place that maps an agent role to its model and limits.
+"""Agent registry: the one place that defines every agent's role, tasks, tools, skills, output and limits.
 
-Rule from the build prompt: model IDs come from config and this registry, never hard-coded elsewhere.
+Source: section 10 of the build prompt. Rule: model IDs come from config and this registry, never hard-coded
+elsewhere. The admin UI reads this through GET /api/agents, so what the page shows is what the code runs.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
+from typing import Any, Literal
 
 from app.settings import Settings
+
+Access = Literal["read", "write", "send", "delegate", "human"]
+Kind = Literal["head", "specialist", "assistant"]
+Status = Literal["live", "planned"]
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    access: Access
+    summary: str
+    guard: str = ""  # the code-side rule that limits this tool, shown in the admin UI
+
+
+@dataclass(frozen=True)
+class AgentDefinition:
+    key: str
+    name: str
+    kind: Kind
+    status: Status
+    milestone: str  # milestone that makes it live, or "live"
+    role: str
+    tasks: tuple[str, ...]
+    tools: tuple[ToolSpec, ...]
+    skills: tuple[str, ...]
+    output: tuple[str, ...]
+    folder: str | None = None  # agents/<folder>/prompt.md
+    tool_server: str | None = None  # tools/<file>.py, the in-process MCP server built per job
+    delegates_to: tuple[str, ...] = ()
+    preview_of: str | None = None  # assistant roles that stand in for a planned agent
+    notes: tuple[str, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True)
 class AgentSpec:
+    """Runtime limits for one agent session."""
+
     role: str
     model: str
     max_turns: int
@@ -19,17 +54,295 @@ class AgentSpec:
     wall_clock_s: float  # hard deadline for the whole run, enforced by the runner
 
 
-def spec_for(role: str, settings: Settings) -> AgentSpec:
-    """Limits per role. Assistant roles answer in one pass and never use tools."""
-    if role not in ROLES:
+_SEND_GUARD = (
+    "Goes through guarded_send only: switches, placeholder fill, checks V1-V12, then shadow / review / auto. "
+    "Hook denies a body containing a URL, date, month or city."
+)
+_NO_IDS = "Takes no lead, campaign or event ID and no URL. Code binds the job."
+
+DEFINITIONS: tuple[AgentDefinition, ...] = (
+    AgentDefinition(
+        key="orchestrator",
+        name="Orchestrator",
+        kind="head",
+        status="planned",
+        milestone="M6",
+        role=(
+            "The team lead. Understands the task, picks specialists, writes clear instructions, checks results, "
+            "escalates when unsure. Never talks to leads directly and never changes data."
+        ),
+        tasks=("inbound_reply", "followup_candidate", "daily_report", "admin_question"),
+        tools=(
+            ToolSpec(
+                "get_task_context",
+                "read",
+                "Task type, summary, lead and campaign basics, Event Map row status.",
+            ),
+            ToolSpec(
+                "delegate_inbox_manager",
+                "delegate",
+                "Runs the Inbox Manager in its own session.",
+                "Policy: must run first, exactly once, for inbound_reply.",
+            ),
+            ToolSpec(
+                "delegate_reply_agent",
+                "delegate",
+                "Runs the Reply Agent in its own session.",
+                "Policy: only if the Inbox Manager routed to reply_agent, lead not do-not-contact, row not hand-off.",
+            ),
+            ToolSpec(
+                "delegate_followup_agent",
+                "delegate",
+                "Runs the Follow-up Agent in its own session.",
+                "Policy: eligibility re-checked at delegation time.",
+            ),
+            ToolSpec(
+                "delegate_campaign_analyzer",
+                "delegate",
+                "Runs the Campaign Analyzer in its own session.",
+                "Policy: at most 2 calls per task.",
+            ),
+            ToolSpec(
+                "request_human", "human", "Creates a Review Queue item with reason, assignee and priority."
+            ),
+        ),
+        skills=("orchestration-playbook", "escalation-rules"),
+        output=("task_type", "outcome", "delegations[]", "human_item_created", "summary"),
+        folder="orchestrator",
+        tool_server="tools/orchestrator_tools.py",
+        delegates_to=("inbox_manager", "reply_agent", "followup_agent", "campaign_analyzer"),
+        notes=("Delegation instructions are free text, max 1,500 characters, no IDs or links.",),
+    ),
+    AgentDefinition(
+        key="inbox_manager",
+        name="Inbox Manager",
+        kind="specialist",
+        status="planned",
+        milestone="M6",
+        role="Front desk for every reply. Classifies, keeps Instantly tidy, decides where the reply goes.",
+        tasks=(
+            "Classify intent and sentiment",
+            "Set interest status",
+            "Handle out-of-office (with return date)",
+            "Confirm unsubscribe / hostile and blocklist",
+            "Pick the route: reply_agent, human (investor → Jeff, sponsor/press → Ian, other → reviewer) or none",
+            "Extract lead facts",
+        ),
+        tools=(
+            ToolSpec(
+                "get_inbound_context", "read", "Thread, lead fields, campaign, Event Map row status.", _NO_IDS
+            ),
+            ToolSpec("get_lead_memory", "read", "Stored facts and summary for this lead."),
+            ToolSpec(
+                "set_interest_status",
+                "write",
+                "Sets the lead's Instantly interest status.",
+                "Enum values only.",
+            ),
+            ToolSpec("mark_out_of_office", "write", "Marks the lead out of office until a date."),
+            ToolSpec(
+                "add_to_blocklist",
+                "write",
+                "Adds the lead to the Instantly blocklist.",
+                "Refused unless intent is unsubscribe or hostile.",
+            ),
+            ToolSpec("label_reply", "write", "Labels the reply with a category."),
+        ),
+        skills=("triage-rules", "unsubscribe-and-compliance", "ooo-handling", "handoff-routing"),
+        output=(
+            "intent",
+            "sentiment",
+            "confidence",
+            "route",
+            "handoff_to",
+            "ooo_until",
+            "questions_asked[]",
+            "requested_city",
+            "date_constraint",
+            "lead_facts{}",
+        ),
+        folder="inbox_manager",
+        tool_server="tools/inbox_tools.py",
+    ),
+    AgentDefinition(
+        key="reply_agent",
+        name="Reply Agent",
+        kind="specialist",
+        status="planned",
+        milestone="M6",
+        role="Writes and sends the answer to a lead, with the correct Luma invite.",
+        tasks=(
+            "Answer questions using approved facts only",
+            "Send the event invite",
+            "Offer the alternate event when allowed",
+            "Politely close not-a-fit leads",
+            "Escalate anything not covered",
+        ),
+        tools=(
+            ToolSpec(
+                "get_reply_context",
+                "read",
+                "Thread, Inbox Manager triage, and the event resolved from this reply's campaign row only.",
+                _NO_IDS,
+            ),
+            ToolSpec("get_lead_memory", "read", "Stored facts and summary for this lead."),
+            ToolSpec("lookup_event_facts", "read", "Approved facts for the resolved event."),
+            ToolSpec("find_similar_replies", "read", "Approved past replies to similar messages."),
+            ToolSpec(
+                "get_alternate_event",
+                "read",
+                "Asks code for an alternate event (date or city problem).",
+                "The resolver picks; the agent never chooses an event.",
+            ),
+            ToolSpec("send_reply", "send", "Submits the reply template with placeholders.", _SEND_GUARD),
+            ToolSpec("escalate", "human", "Hands the reply to a person."),
+        ),
+        skills=(
+            "vcrp-founder-reply",
+            "vip-dinner-reply",
+            "ecom-brunch-reply",
+            "objection-handling",
+            "fnf-voice",
+        ),
+        output=("intent", "action", "summary"),
+        folder="reply_agent",
+        tool_server="tools/reply_tools.py",
+    ),
+    AgentDefinition(
+        key="followup_agent",
+        name="Follow-up Agent",
+        kind="specialist",
+        status="planned",
+        milestone="M7",
+        role="Gently nudges interested leads who haven't registered.",
+        tasks=(
+            "One nudge 48h after the invite if the lead isn't registered",
+            "One event-week reminder (3 days before) for interested-but-unregistered leads",
+            "Stop if they registered, replied, unsubscribed or were handed off",
+        ),
+        tools=(
+            ToolSpec(
+                "get_followup_context",
+                "read",
+                "Previous messages, the event from the Event Map row, registration status.",
+                _NO_IDS,
+            ),
+            ToolSpec("get_lead_memory", "read", "Stored facts and summary for this lead."),
+            ToolSpec("lookup_event_facts", "read", "Approved facts for the event."),
+            ToolSpec(
+                "send_followup", "send", "Submits the follow-up template (nudge or event_week).", _SEND_GUARD
+            ),
+            ToolSpec("escalate", "human", "Hands the lead to a person."),
+        ),
+        skills=("followup-cadence", "fnf-voice"),
+        output=("action", "kind", "summary"),
+        folder="followup_agent",
+        tool_server="tools/followup_tools.py",
+    ),
+    AgentDefinition(
+        key="campaign_analyzer",
+        name="Campaign Analyzer",
+        kind="specialist",
+        status="planned",
+        milestone="M8",
+        role="Read-only analyst. Turns data into clear reports and suggestions.",
+        tasks=(
+            "Daily report: replies, intents, positive rate, links sent, registrations per campaign, review edit "
+            "rates, blocks by check, cost per reply and per registration, top objections, copy suggestions",
+            "Answer questions from the admin Ask page",
+            "Flag Event Map problems",
+        ),
+        tools=(
+            ToolSpec("query_metric", "read", "A fixed list of read-only SQL views.", "No raw SQL."),
+            ToolSpec("get_campaign_analytics", "read", "Instantly campaign analytics (read)."),
+            ToolSpec("get_event_registrations", "read", "Luma registrations: counts and matches only."),
+            ToolSpec("get_event_map", "read", "All Event Map rows and their status."),
+            ToolSpec("save_report", "write", "Saves the daily report.", "Validated by code."),
+            ToolSpec(
+                "save_campaign_insights",
+                "write",
+                "Saves insights to campaign memory.",
+                "Validated, code-owned write.",
+            ),
+        ),
+        skills=("campaign-kpis", "copy-diagnosis", "awareness-levels", "outbound-sequence-review"),
+        output=("report_id?", "answer_md", "key_findings[]", "suggested_actions[]", "event_map_issues[]"),
+        folder="campaign_analyzer",
+        tool_server="tools/analyzer_tools.py",
+        notes=("May use in-session SDK subagents for read-only fan-out across campaigns.",),
+    ),
+    # Assistant roles: live today in the React app. They answer in one pass with no tools and load the
+    # skills of the agent they preview. Nothing they write is sent; a person copies or approves it.
+    AgentDefinition(
+        key="reply_drafter",
+        name="Reply Drafter (Inbox)",
+        kind="assistant",
+        status="live",
+        milestone="live",
+        role="Drafts a reply in the Inbox for a person to review. Preview of the Reply Agent, without tools.",
+        tasks=("Draft a reply to the selected inbound message",),
+        tools=(),
+        skills=("fnf-voice", "objection-handling", "vcrp-founder-reply"),
+        output=("text",),
+        preview_of="reply_agent",
+        notes=("Writes [EVENT LINK]; the Inbox fills it from the confirmed Event Map row.",),
+    ),
+    AgentDefinition(
+        key="brain",
+        name="Ask the Brain",
+        kind="assistant",
+        status="live",
+        milestone="live",
+        role="Answers questions about the outreach data shown in the app. Preview of the Analyzer's Ask task.",
+        tasks=("Answer a question using the data context sent with it",),
+        tools=(),
+        skills=("campaign-kpis", "copy-diagnosis"),
+        output=("text",),
+        preview_of="campaign_analyzer",
+    ),
+)
+
+BY_KEY: dict[str, AgentDefinition] = {d.key: d for d in DEFINITIONS}
+ROLES = frozenset(BY_KEY)
+
+
+def definition(role: str) -> AgentDefinition:
+    if role not in BY_KEY:
         raise KeyError(f"unknown agent role: {role}")
-    return AgentSpec(
-        role=role,
-        model=settings.DEFAULT_MODEL,
-        max_turns=2,
-        max_budget_usd=min(settings.SPECIALIST_MAX_BUDGET_USD, 0.25),
-        wall_clock_s=90.0,
-    )
+    return BY_KEY[role]
 
 
-ROLES = frozenset({"reply_drafter", "brain"})
+def spec_for(role: str, settings: Settings) -> AgentSpec:
+    """Limits per role, from settings. Assistant roles answer in one pass and never use tools."""
+    d = definition(role)
+    if d.kind == "head":
+        return AgentSpec(
+            role, settings.DEFAULT_MODEL, settings.HEAD_MAX_TURNS, settings.HEAD_MAX_BUDGET_USD, 300.0
+        )
+    if d.kind == "specialist":
+        return AgentSpec(
+            role,
+            settings.DEFAULT_MODEL,
+            settings.SPECIALIST_MAX_TURNS,
+            settings.SPECIALIST_MAX_BUDGET_USD,
+            300.0,
+        )
+    return AgentSpec(role, settings.DEFAULT_MODEL, 2, min(settings.SPECIALIST_MAX_BUDGET_USD, 0.25), 90.0)
+
+
+def describe(settings: Settings) -> list[dict[str, Any]]:
+    """Everything the admin UI shows about every agent, including skill text and limits."""
+    from agents.skills import load_prompt, load_skill
+
+    out: list[dict[str, Any]] = []
+    for d in DEFINITIONS:
+        row = asdict(d)
+        row["tools"] = [asdict(t) for t in d.tools]
+        row["skills"] = [asdict(load_skill(s)) for s in d.skills]
+        row["prompt"] = load_prompt(d.folder) if d.folder else None
+        row["limits"] = asdict(spec_for(d.key, settings))
+        if d.kind == "head":
+            row["limits"]["max_delegations_per_task"] = settings.MAX_DELEGATIONS_PER_TASK
+            row["limits"]["task_max_budget_usd"] = settings.TASK_MAX_BUDGET_USD
+        out.append(row)
+    return out

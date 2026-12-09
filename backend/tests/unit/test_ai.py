@@ -200,6 +200,10 @@ def test_draft_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     assert r.status_code == 200
     assert r.json()["text"] == "Great question."
     assert "Priya" in cap["prompt"] and "Which VCs?" in cap["prompt"]
+    system = cap["options"].system_prompt
+    for skill in ("fnf-voice", "objection-handling", "vcrp-founder-reply"):
+        assert f'<skill name="{skill}">' in system  # the drafter runs with its skills
+    assert '<skill name="triage-rules">' not in system  # and only its own
 
 
 def test_ask_endpoint_and_validation(monkeypatch: pytest.MonkeyPatch) -> None:

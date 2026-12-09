@@ -9,6 +9,7 @@ Rules:
 - Never invent facts: no investor names, dates, prices, venues or promises that are not in the context given.
 - If the lead asks to unsubscribe or is clearly not interested, write a one-line polite acknowledgement.
 - Sign off as "The F&F team".
+- Your skills use placeholders such as {{EVENT_LINK}} and {{FIRST_NAME}}. In this draft, write [EVENT LINK] for the link and use the real details from the context for the rest. Any rule above beats a skill.
 Return only the reply text."""
 
 BRAIN = """You are "Ask the Brain" inside the F&F Cold Email System, an internal tool for the Founders & Funders team.

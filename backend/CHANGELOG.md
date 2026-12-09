@@ -1,5 +1,17 @@
 # Changelog
 
+## Agent setup: skills, tools and tasks per agent (2026-12-09)
+
+- `agents/registry.py` now defines all seven agents (Orchestrator, Inbox Manager, Reply Agent, Follow-up Agent,
+  Campaign Analyzer, plus the live Reply Drafter and Ask the Brain assistants): role, tasks, tools with access
+  level and guard rule, skills, output and limits from settings. Copied from section 10 of the build prompt.
+- `agents/<agent>/prompt.md` for the five planned agents; 16 skills in `agents/skills/<name>/SKILL.md`.
+- The live assistants now run with their skills appended to the system prompt (`agents/skills.py`).
+- `GET /api/agents`; `scripts/export_agents.py` writes the frontend snapshot. 25 new tests, including: only the
+  Reply and Follow-up agents hold send tools, the head never writes, skills contain no URLs, dates or prices,
+  and the snapshot is current.
+- Frontend: AI Agents → Agent Setup page.
+
 ## Restructure + Claude Agent SDK assistant (2026-12-09)
 
 - Repository now holds both apps: `frontend/` (React admin app) and `backend/` (this service).

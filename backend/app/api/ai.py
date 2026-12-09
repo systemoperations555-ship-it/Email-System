@@ -8,6 +8,8 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from agents.registry import definition
+from agents.skills import with_skills
 from app.ai import prompts
 from app.ai.claude import ClaudeCallFailed, ClaudeNotConfigured, run_claude, sdk_version
 from app.settings import get_settings
@@ -65,6 +67,7 @@ def _context_block(body: DraftReplyIn) -> str:
 
 
 async def _call(role: str, system: str, prompt: str) -> AiOut:
+    system = with_skills(system, definition(role).skills)
     try:
         r = await run_claude(role, system, prompt, get_settings())
     except ClaudeNotConfigured as exc:

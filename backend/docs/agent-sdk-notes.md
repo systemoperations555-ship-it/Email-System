@@ -37,8 +37,13 @@ Types:
 - `permission_mode`: `Literal["default","acceptEdits","plan","bypassPermissions","dontAsk","auto"]`.
   Source docstring: `"dontAsk"` = "Don't prompt for permissions; deny if not pre-approved."
 - `tools`: `list[str] | ToolsPreset | None`. We pass `tools=[]` to disable every built-in tool (R11).
-- `setting_sources`: `list[Literal["user","project","local"]]`. We pass `["project"]`.
-- `skills`: `list[str] | Literal["all"] | None`.
+- `setting_sources`: `list[Literal["user","project","local"]]`. Assistant roles pass `[]` (nothing loaded).
+  Agents must pass `["project"]` explicitly: when `skills` is set and `setting_sources` is None, the transport
+  defaults it to `["user", "project"]` (`subprocess_cli.py::_apply_skills_defaults`).
+- `skills`: `list[str] | Literal["all"] | None`. A list adds `Skill(name)` rules to `allowed_tools`; it is a
+  context filter, not a sandbox. `None` is not "off": pass `[]` to hide every skill.
+  Not used yet: skills are appended to the system prompt by `agents/skills.py::with_skills`. Whether the Skill
+  tool still works with `tools=[]` is unverified (live smoke test once a key is set).
 - `output_format`: `dict[str, Any]`, used as `{"type": "json_schema", "schema": <pydantic JSON schema>}`.
 - `env`: `dict[str, str]`. We set `{"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}`.
 - `hooks`: `dict[HookEvent, list[HookMatcher]]`, events include `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `SubagentStop`, ...

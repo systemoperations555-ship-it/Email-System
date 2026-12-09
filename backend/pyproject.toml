@@ -54,6 +54,7 @@ ignore = ["S101"]
 "tests/**" = ["S", "B"]
 "migrations/**" = ["E501"]
 "app/ai/prompts.py" = ["E501"]
+"agents/registry.py" = ["E501"]
 
 [tool.mypy]
 strict = true

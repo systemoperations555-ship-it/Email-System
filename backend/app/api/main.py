@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import ai, health
+from app.api import agents, ai, health
 from app.settings import get_settings
 
 
@@ -21,6 +21,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(health.router)
     app.include_router(ai.router)
+    app.include_router(agents.router)
     return app
 
 
