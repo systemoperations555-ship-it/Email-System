@@ -1,0 +1,856 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+  F&F Marketing System: Apple-style design system.
+
+  Every component in the app is written against these semantic tokens
+  (bg, panel, side, muted, line, ink, sub, brand, accent, head), so the
+  look is changed here, not in the pages.
+
+  Light/dark values follow Apple's system palette: grouped backgrounds,
+  label/secondary label greys, systemBlue as the single accent, and the
+  system orange/green for chart series.
+*/
+:root {
+  --bg: 245 245 247;        /* systemGroupedBackground */
+  --panel: 255 255 255;     /* secondarySystemGroupedBackground */
+  --side: 240 240 243;      /* sidebar material tint */
+  --muted: 242 242 247;     /* systemGray6 */
+  --line: 224 224 229;      /* separator */
+  --ink: 29 29 31;          /* label */
+  --sub: 110 110 115;       /* secondaryLabel */
+  --brand: 29 29 31;
+  --brand-ink: 255 255 255;
+  --accent: 0 113 227;      /* systemBlue (web contrast-safe) */
+  --accent-ink: 255 255 255;
+  --head: 29 29 31;
+  --s1: #0071e3;
+  --s2: #ff9500;
+  --s3: #34c759;
+  --grid: #ececf0;
+
+  --radius-card: 14px;
+  --radius-ctl: 9px;
+  --shadow-card: 0 0.5px 1px rgb(0 0 0 / 0.04), 0 2px 8px -2px rgb(0 0 0 / 0.06);
+  --shadow-float: 0 12px 40px -12px rgb(0 0 0 / 0.25), 0 2px 6px rgb(0 0 0 / 0.06);
+  --spring: cubic-bezier(0.2, 0.9, 0.25, 1);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: 0 0 0;
+    --panel: 28 28 30;
+    --side: 22 22 24;
+    --muted: 44 44 46;
+    --line: 56 56 58;
+    --ink: 245 245 247;
+    --sub: 152 152 157;
+    --brand: 245 245 247;
+    --brand-ink: 0 0 0;
+    --accent: 10 132 255;
+    --accent-ink: 255 255 255;
+    --head: 245 245 247;
+    --s1: #0a84ff;
+    --s2: #ff9f0a;
+    --s3: #30d158;
+    --grid: #2c2c2e;
+    --shadow-card: none;
+    --shadow-float: 0 16px 48px -12px rgb(0 0 0 / 0.7), 0 0 0 0.5px rgb(255 255 255 / 0.08);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: 0 0 0;
+  --panel: 28 28 30;
+  --side: 22 22 24;
+  --muted: 44 44 46;
+  --line: 56 56 58;
+  --ink: 245 245 247;
+  --sub: 152 152 157;
+  --brand: 245 245 247;
+  --brand-ink: 0 0 0;
+  --accent: 10 132 255;
+  --accent-ink: 255 255 255;
+  --head: 245 245 247;
+  --s1: #0a84ff;
+  --s2: #ff9f0a;
+  --s3: #30d158;
+  --grid: #2c2c2e;
+  --shadow-card: none;
+  --shadow-float: 0 16px 48px -12px rgb(0 0 0 / 0.7), 0 0 0 0.5px rgb(255 255 255 / 0.08);
+  color-scheme: dark;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-bg font-sans text-ink;
+    font-size: 14px;
+    line-height: 1.45;
+    letter-spacing: -0.006em;
+    font-optical-sizing: auto;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    /* ease theme changes instead of an abrupt brightness jump */
+    transition: background-color 0.3s ease, color 0.3s ease;
+  }
+
+  /* Size-specific tracking: large type tightens, small type opens up. */
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: theme("fontFamily.display");
+    letter-spacing: -0.017em;
+    text-wrap: balance;
+  }
+
+  :focus-visible {
+    outline: 3px solid rgb(var(--accent) / 0.5);
+    outline-offset: 1px;
+    border-radius: 7px;
+  }
+
+  ::selection {
+    background: rgb(var(--accent) / 0.22);
+  }
+
+  table th {
+    font-weight: 500;
+  }
+}
+
+@layer components {
+  .card {
+    border-radius: var(--radius-card);
+    border: 1px solid rgb(var(--line) / 0.7);
+    background-color: rgb(var(--panel));
+    box-shadow: var(--shadow-card);
+  }
+
+  /* Buttons: feedback on press (pointer-down), not on release. */
+  .btn,
+  .btn-primary {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    border-radius: var(--radius-ctl);
+    padding: 0.375rem 0.75rem;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease, transform 0.25s var(--spring);
+    -webkit-tap-highlight-color: transparent;
+  }
+  .btn:active,
+  .btn-primary:active:not(:disabled) {
+    transform: scale(0.97);
+    transition-duration: 0.08s;
+  }
+
+  .btn {
+    border: 1px solid rgb(var(--line));
+    background-color: rgb(var(--panel));
+    color: rgb(var(--ink));
+    box-shadow: 0 0.5px 1px rgb(0 0 0 / 0.05);
+  }
+  .btn:hover {
+    background-color: rgb(var(--muted));
+  }
+
+  .btn-primary {
+    background-color: rgb(var(--accent));
+    color: rgb(var(--accent-ink));
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgb(var(--accent) / 0.3), inset 0 0.5px 0 rgb(255 255 255 / 0.25);
+  }
+  .btn-primary:hover {
+    background-color: rgb(var(--accent) / 0.9);
+  }
+  .btn-primary:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    border-radius: 6px;
+    border-width: 1px;
+    padding: 0.0625rem 0.4375rem;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0;
+  }
+
+  .h-title {
+    font-family: theme("fontFamily.display");
+    font-size: 28px;
+    line-height: 1.15;
+    font-weight: 700;
+    letter-spacing: -0.024em;
+    color: rgb(var(--head));
+  }
+
+  /* Section kicker: sentence case secondary label, the way Apple labels groups. */
+  .eyebrow {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0;
+    color: rgb(var(--sub));
+  }
+
+  .label {
+    font-size: 0.75rem;
+    line-height: 1rem;
+    font-weight: 500;
+    color: rgb(var(--sub));
+  }
+
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ctl,
+  .input {
+    border-radius: var(--radius-ctl);
+    border: 1px solid rgb(var(--line));
+    background-color: rgb(var(--panel));
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    color: rgb(var(--ink));
+    outline: 2px solid transparent;
+    transition: border-color 0.15s ease, box-shadow 0.2s ease;
+  }
+  .ctl {
+    height: 2.25rem;
+    padding: 0 0.75rem;
+  }
+  .input {
+    width: 100%;
+    padding: 0.375rem 0.75rem;
+  }
+  .ctl:hover {
+    border-color: rgb(var(--ink) / 0.22);
+  }
+  .ctl:focus,
+  .input:focus {
+    border-color: rgb(var(--accent) / 0.7);
+    box-shadow: 0 0 0 4px rgb(var(--accent) / 0.18);
+  }
+
+  .th-sort {
+    display: inline-flex;
+    cursor: pointer;
+    user-select: none;
+    align-items: center;
+    gap: 0.25rem;
+  }
+  .th-sort:hover {
+    color: rgb(var(--ink));
+  }
+
+  /*
+    Materials: translucent chrome that content scrolls under.
+    The blur sits on a ::before layer, not the element itself: backdrop-filter on
+    an element makes it the containing block for position:fixed children, which
+    would trap toasts and popovers rendered inside the header or sidebar.
+  */
+  .material-side,
+  .material-bar {
+    isolation: isolate;
+  }
+  .material-side:not(.fixed):not(.absolute):not(.sticky) {
+    position: relative;
+  }
+  .material-side::before,
+  .material-bar::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+  }
+  .material-side::before {
+    background-color: rgb(var(--side) / 0.72);
+    backdrop-filter: blur(30px) saturate(180%);
+    -webkit-backdrop-filter: blur(30px) saturate(180%);
+  }
+  .material-bar::before {
+    background-color: rgb(var(--bg) / 0.72);
+    backdrop-filter: blur(20px) saturate(180%);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+  }
+  .material-sheet {
+    background-color: rgb(var(--panel) / 0.86);
+    backdrop-filter: blur(40px) saturate(180%);
+    -webkit-backdrop-filter: blur(40px) saturate(180%);
+    box-shadow: var(--shadow-float);
+  }
+}
+
+@layer utilities {
+  .scroll-thin {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--ink) / 0.18) transparent;
+  }
+  .scroll-thin::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .scroll-thin::-webkit-scrollbar-thumb {
+    background: rgb(var(--ink) / 0.18);
+    border-radius: 8px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+
+  /* Sheets enter and leave along the same edge, on a critically damped curve. */
+  .anim-slide-left {
+    animation: slide-left 0.38s var(--spring);
+  }
+  .anim-slide-right {
+    animation: slide-right 0.38s var(--spring);
+  }
+  .anim-fade {
+    animation: fade 0.2s ease-out;
+  }
+}
+
+/* =====================================================================
+   LIQUID GLASS
+   The app sits on a soft colour field (the wallpaper). Chrome floats
+   above it as glass; cards are frosted panes that let a little of the
+   field through and catch a light that follows the pointer.
+   ===================================================================== */
+:root {
+  --glass: 255 255 255;
+  --glass-alpha: 0.66;
+  --glass-edge: rgb(255 255 255 / 0.75);
+  --glass-rim: rgb(15 20 40 / 0.07);
+  --wp-base: #eef0f7;
+  --wp-1: rgb(10 132 255 / 0.22);
+  --wp-2: rgb(94 92 230 / 0.18);
+  --wp-3: rgb(48 209 88 / 0.12);
+  --wp-4: rgb(255 159 10 / 0.13);
+  --light: rgb(255 255 255 / 0.55);
+}
+:root[data-theme="dark"],
+.dark {
+  --glass: 30 30 34;
+  --glass-alpha: 0.58;
+  --glass-edge: rgb(255 255 255 / 0.12);
+  --glass-rim: rgb(0 0 0 / 0.4);
+  --wp-base: #050508;
+  --wp-1: rgb(10 132 255 / 0.30);
+  --wp-2: rgb(94 92 230 / 0.30);
+  --wp-3: rgb(48 209 88 / 0.12);
+  --wp-4: rgb(255 159 10 / 0.12);
+  --light: rgb(255 255 255 / 0.07);
+}
+
+body {
+  background-color: var(--wp-base);
+}
+
+.wallpaper {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  background: var(--wp-base);
+  pointer-events: none;
+}
+.wp-blob {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(80px);
+  will-change: transform;
+  animation: wp-drift 48s ease-in-out infinite alternate;
+}
+.wp-a { width: 62vw; height: 62vw; left: -12vw; top: -28vw; background: radial-gradient(circle, var(--wp-1), transparent 68%); }
+.wp-b { width: 52vw; height: 52vw; right: -16vw; top: -8vw; background: radial-gradient(circle, var(--wp-2), transparent 68%); animation-duration: 60s; animation-delay: -12s; }
+.wp-c { width: 48vw; height: 48vw; left: 8vw; bottom: -26vw; background: radial-gradient(circle, var(--wp-3), transparent 68%); animation-duration: 54s; animation-delay: -30s; }
+.wp-d { width: 40vw; height: 40vw; right: 4vw; bottom: -18vw; background: radial-gradient(circle, var(--wp-4), transparent 68%); animation-duration: 66s; animation-delay: -6s; }
+@keyframes wp-drift {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(4vw, 3vw, 0) scale(1.08); }
+}
+
+/* Cards become frosted glass panes with a lit top edge. */
+.card {
+  background-color: rgb(var(--glass) / var(--glass-alpha));
+  border-color: var(--glass-edge);
+  box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 0.5px var(--glass-rim), 0 1px 2px rgb(0 0 0 / 0.04), 0 8px 24px -16px rgb(20 30 60 / 0.18);
+  background-image: radial-gradient(520px circle at var(--mx, -600px) var(--my, -600px), var(--light), transparent 45%);
+}
+.card.is-lit {
+  border-color: rgb(255 255 255 / 0.9);
+}
+.dark .card.is-lit {
+  border-color: rgb(255 255 255 / 0.18);
+}
+/* Inner surfaces inside a pane stay quiet so the pane reads as one object. */
+.card .card {
+  background-color: rgb(var(--glass) / 0.5);
+  box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 0.5px var(--glass-rim);
+}
+.org-card {
+  background-color: rgb(var(--glass) / 0.8) !important;
+  background-image: radial-gradient(260px circle at var(--mx, -400px) var(--my, -400px), var(--light), transparent 50%);
+  border-color: var(--glass-edge) !important;
+}
+.org-card.is-traced {
+  border-color: rgb(var(--accent) / 0.55) !important;
+}
+
+/* Floating chrome: sidebar and toolbar are panes of glass with real blur. */
+.glass-chrome {
+  border: 1px solid var(--glass-edge);
+  box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 0.5px var(--glass-rim), 0 12px 40px -18px rgb(20 30 60 / 0.35);
+}
+.material-side::before,
+.material-bar::before {
+  border-radius: inherit;
+}
+.material-side::before {
+  background-color: rgb(var(--glass) / 0.55);
+  backdrop-filter: blur(40px) saturate(190%);
+  -webkit-backdrop-filter: blur(40px) saturate(190%);
+}
+.material-bar::before {
+  background-color: rgb(var(--glass) / 0.6);
+  backdrop-filter: blur(30px) saturate(190%);
+  -webkit-backdrop-filter: blur(30px) saturate(190%);
+}
+
+/* Selected navigation row: a raised glass pill, no side bar. */
+.nav-active {
+  background-color: rgb(var(--glass) / 0.95);
+  box-shadow: 0 0 0 0.5px var(--glass-rim), 0 1px 3px rgb(0 0 0 / 0.08), inset 0 1px 0 var(--glass-edge);
+}
+.dark .nav-active {
+  background-color: rgb(255 255 255 / 0.1);
+}
+
+/* Section headings that used to be small kicker labels. */
+.eyebrow {
+  font-family: theme("fontFamily.display");
+  font-size: 19px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.018em;
+  color: rgb(var(--ink));
+}
+
+/* ---------- Home hero ---------- */
+.hero-glass {
+  position: relative;
+  border-radius: 28px;
+  padding: 1.75rem;
+  border: 1px solid var(--glass-edge);
+  background: linear-gradient(160deg, rgb(var(--glass) / 0.78), rgb(var(--glass) / 0.5));
+  box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 0.5px var(--glass-rim), 0 30px 60px -36px rgb(20 40 120 / 0.45);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+}
+@media (min-width: 640px) {
+  .hero-glass { padding: 2rem 2.25rem; }
+}
+.hero-title {
+  font-family: theme("fontFamily.display");
+  font-size: clamp(28px, 3.2vw, 40px);
+  line-height: 1.08;
+  font-weight: 700;
+  letter-spacing: -0.028em;
+  color: rgb(var(--ink));
+}
+
+/* Brain orb: a turning colour field inside a glass sphere. */
+.brain-orb {
+  position: relative;
+  display: inline-block;
+  flex-shrink: 0;
+  border-radius: 50%;
+  isolation: isolate;
+  box-shadow: 0 10px 30px -8px rgb(94 92 230 / 0.55), 0 0 0 0.5px rgb(0 0 0 / 0.08);
+}
+.brain-orb-core {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, #0a84ff, #5e5ce6, #bf5af2, #ff375f, #ff9f0a, #30d158, #0a84ff);
+  filter: blur(6px) saturate(140%);
+  animation: orb-turn 9s linear infinite;
+}
+.brain-orb::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 120%, rgb(255 255 255 / 0.0), rgb(255 255 255 / 0.15) 60%, transparent 61%);
+}
+.brain-orb-glass {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 32% 26%, rgb(255 255 255 / 0.95), rgb(255 255 255 / 0) 26%),
+    radial-gradient(circle at 50% 50%, rgb(255 255 255 / 0) 55%, rgb(255 255 255 / 0.35) 72%, rgb(255 255 255 / 0.05) 100%);
+  box-shadow: inset 0 -6px 14px rgb(0 0 0 / 0.18), inset 0 2px 3px rgb(255 255 255 / 0.6);
+}
+@keyframes orb-turn {
+  to { transform: rotate(360deg); }
+}
+
+/* Ask field: glass input with the Apple Intelligence edge glow. */
+.ask-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  height: 3.5rem;
+  padding: 0 0.5rem 0 1.125rem;
+  border-radius: 18px;
+  background: rgb(var(--glass) / 0.9);
+  box-shadow: inset 0 1px 0 var(--glass-edge), 0 8px 24px -14px rgb(20 30 80 / 0.35);
+  isolation: isolate;
+}
+.ask-field::before {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  z-index: -1;
+  border-radius: 20px;
+  padding: 2px;
+  background: conic-gradient(from var(--ang, 0deg), #0a84ff, #bf5af2, #ff375f, #ff9f0a, #30d158, #0a84ff);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: 0.55;
+  animation: ask-spin 6s linear infinite;
+  transition: opacity 0.3s ease;
+}
+.ask-field::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  z-index: -2;
+  border-radius: 18px;
+  background: conic-gradient(from var(--ang, 0deg), #0a84ff, #bf5af2, #ff375f, #ff9f0a, #30d158, #0a84ff);
+  filter: blur(18px);
+  opacity: 0.22;
+  animation: ask-spin 6s linear infinite;
+  transition: opacity 0.3s ease;
+}
+.ask-field:focus-within::before { opacity: 1; }
+.ask-field:focus-within::after { opacity: 0.5; }
+@property --ang {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+@keyframes ask-spin {
+  to { --ang: 360deg; }
+}
+.ask-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 2.5rem;
+  width: 2.5rem;
+  border-radius: 12px;
+  background: rgb(var(--accent));
+  color: #fff;
+  transition: transform 0.25s var(--spring), opacity 0.15s ease;
+}
+.ask-send:active { transform: scale(0.92); transition-duration: 0.08s; }
+
+.need-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.25rem;
+  padding: 0.375rem 0.625rem 0.375rem 0.75rem;
+  border-radius: 12px;
+  font-size: 13.5px;
+  background: rgb(var(--glass) / 0.75);
+  box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 0.5px var(--glass-rim);
+  transition: transform 0.3s var(--spring), background-color 0.2s ease;
+}
+.need-chip:hover { background: rgb(var(--glass) / 0.95); transform: translateY(-1px); }
+.need-chip:active { transform: scale(0.97); transition-duration: 0.08s; }
+.need-dot { height: 8px; width: 8px; border-radius: 50%; }
+.need-warn { background: #ff9f0a; box-shadow: 0 0 0 3px rgb(255 159 10 / 0.18); }
+.need-bad { background: #ff375f; box-shadow: 0 0 0 3px rgb(255 55 95 / 0.18); }
+.need-info { background: rgb(var(--accent)); box-shadow: 0 0 0 3px rgb(var(--accent) / 0.18); }
+
+@media (prefers-reduced-motion: reduce) {
+  .wp-blob, .brain-orb-core, .ask-field::before, .ask-field::after { animation: none; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .card, .hero-glass { background-color: rgb(var(--panel)); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .wp-blob { display: none; }
+}
+@media (prefers-contrast: more) {
+  .card, .hero-glass, .glass-chrome { border-color: rgb(var(--line)); }
+}
+
+/* ---------- Segmented control (Apple style) ---------- */
+@layer components {
+  .seg {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 10px;
+    background: rgb(var(--muted));
+  }
+  .seg-item {
+    padding: 0.25rem 0.625rem;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 500;
+    color: rgb(var(--sub));
+    transition: background-color 0.2s var(--spring), color 0.15s ease, box-shadow 0.2s ease, transform 0.25s var(--spring);
+  }
+  .seg-item:hover {
+    color: rgb(var(--ink));
+  }
+  .seg-item:active {
+    transform: scale(0.96);
+    transition-duration: 0.08s;
+  }
+  .seg-item[aria-pressed="true"] {
+    background: rgb(var(--panel));
+    color: rgb(var(--ink));
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 0 0 0.5px rgb(0 0 0 / 0.04);
+  }
+}
+
+@layer components {
+  .seg-lg .seg-item {
+    padding: 0.3125rem 0.875rem;
+    font-size: 13px;
+  }
+  .seg-item[aria-pressed="true"] .text-sub {
+    color: rgb(var(--sub));
+  }
+
+  /* Pop-up buttons: native <select> with an Apple-style chevron. */
+  select.btn,
+  select.ctl,
+  select.input {
+    appearance: none;
+    -webkit-appearance: none;
+    padding-right: 1.75rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='14' viewBox='0 0 10 14' fill='none' stroke='%238e8e93' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 5l3-3 3 3M2 9l3 3 3-3'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.6rem center;
+    background-size: 9px 13px;
+    cursor: pointer;
+  }
+
+  /* Toggle buttons that pages mark as selected with !border-brand !text-brand. */
+  .btn.\!border-brand {
+    background-color: rgb(var(--accent) / 0.1);
+    border-color: rgb(var(--accent) / 0.35) !important;
+    color: rgb(var(--accent)) !important;
+  }
+}
+
+@layer base {
+  input[type="checkbox"],
+  input[type="radio"],
+  input[type="range"],
+  progress {
+    accent-color: rgb(var(--accent));
+  }
+}
+
+/* Route change: the new page settles in; chrome stays still. */
+.page-enter {
+  animation: page-in 0.32s var(--spring) both;
+}
+@keyframes page-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .page-enter { animation: fade 0.15s ease-out both; }
+}
+
+/* ---------- Agents: avatar ---------- */
+.agent-avatar {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.28), inset 0 -1px 0 rgb(0 0 0 / 0.12), 0 2px 6px -1px rgb(var(--tint) / 0.45);
+}
+.agent-avatar > svg {
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.18));
+}
+.status-pulse {
+  animation: status-pulse 2.4s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+}
+@keyframes status-pulse {
+  0% { transform: scale(1); opacity: 0.6; }
+  70%, 100% { transform: scale(2.6); opacity: 0; }
+}
+
+/* ---------- Agents: org chart ---------- */
+/* One orchestrated entrance: nodes rise into place, connectors grow out of their parent. */
+.org-enter {
+  animation: org-rise 0.6s var(--spring) both;
+  animation-delay: var(--d, 0ms);
+}
+@keyframes org-rise {
+  from { opacity: 0; transform: translateY(10px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+.org-line {
+  display: block;
+  background: rgb(var(--line));
+  animation: org-grow-v 0.45s var(--spring) both;
+  animation-delay: var(--d, 0ms);
+}
+.org-line-v {
+  width: 2px;
+  border-radius: 2px;
+  transform-origin: top;
+}
+.org-line-h {
+  height: 2px;
+  transform-origin: center;
+  animation-name: org-grow-h;
+}
+@keyframes org-grow-v {
+  from { transform: scaleY(0); }
+  to { transform: scaleY(1); }
+}
+@keyframes org-grow-h {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+/* Live branches: a slow dash flowing downward, only where an agent is working. */
+.org-line.is-live {
+  background-image: linear-gradient(to bottom, rgb(var(--accent)) 55%, transparent 55%);
+  background-color: rgb(var(--accent) / 0.25);
+  background-size: 2px 8px;
+  animation: org-grow-v 0.45s var(--spring) both, org-flow 1.1s linear infinite;
+  animation-delay: var(--d, 0ms), 0s;
+}
+@keyframes org-flow {
+  from { background-position: 0 0; }
+  to { background-position: 0 8px; }
+}
+.org-coordinator {
+  box-shadow: var(--shadow-card), 0 10px 30px -18px rgb(var(--accent) / 0.5);
+  transition: transform 0.35s var(--spring), box-shadow 0.35s ease;
+}
+.org-coordinator:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-card), 0 16px 40px -18px rgb(var(--accent) / 0.6);
+}
+.org-card {
+  box-shadow: var(--shadow-card);
+}
+.org-card:hover,
+.org-card.is-traced {
+  box-shadow: var(--shadow-card), 0 8px 24px -14px rgb(var(--accent) / 0.55);
+}
+.org-card:hover .agent-avatar,
+.org-card.is-traced .agent-avatar {
+  transform: scale(1.06) rotate(-3deg);
+}
+.agent-avatar {
+  transition: transform 0.4s var(--spring);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .org-enter,
+  .org-line,
+  .org-line.is-live {
+    animation: fade 0.2s ease-out both;
+  }
+  .status-pulse {
+    animation: none;
+    display: none;
+  }
+  .org-card:hover .agent-avatar,
+  .org-card.is-traced .agent-avatar,
+  .org-coordinator:hover {
+    transform: none;
+  }
+}
+
+@keyframes slide-left {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+@keyframes slide-right {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+@keyframes fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* Reduced motion: keep the feedback, swap slides and springs for a cross-fade. */
+@media (prefers-reduced-motion: reduce) {
+  .anim-slide-left,
+  .anim-slide-right {
+    animation: fade 0.2s ease-out;
+  }
+  .btn:active,
+  .btn-primary:active:not(:disabled) {
+    transform: none;
+  }
+  * {
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .material-side::before { background-color: rgb(var(--side)); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .material-bar::before { background-color: rgb(var(--bg)); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .material-sheet { background-color: rgb(var(--panel)); backdrop-filter: none; -webkit-backdrop-filter: none; }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --line: 160 160 168;
+  }
+  .card {
+    border-color: rgb(var(--line));
+  }
+}
+
+/* Page header icon: an app-icon tile, accent gradient with a lit top edge. */
+.page-icon {
+  color: #fff;
+  background-image: linear-gradient(160deg, #3b9bff, #5e5ce6);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35), inset 0 -1px 0 rgb(0 0 0 / 0.12), 0 6px 16px -6px rgb(70 90 230 / 0.6);
+}
+
+/* Floating panes (toasts, popovers, sticky panels) sit over content, not the
+   wallpaper: they get a heavier, blurred material so text never stacks on text. */
+.card.fixed,
+.card.absolute,
+.card.sticky,
+[role="dialog"] .card,
+[role="menu"].card {
+  background-color: rgb(var(--glass) / 0.86);
+  backdrop-filter: blur(30px) saturate(180%);
+  -webkit-backdrop-filter: blur(30px) saturate(180%);
+  box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 0.5px var(--glass-rim), var(--shadow-float);
+}

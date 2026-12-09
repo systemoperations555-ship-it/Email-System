@@ -1,45 +1,51 @@
-# F&F Outbound Agent System (`ff-agents`)
+# F&F Cold Email System
 
-Multi-agent system that runs the Founders & Funders cold email inbox: one head **Orchestrator** above four
-specialists (**Inbox Manager**, **Reply Agent**, **Follow-up Agent**, **Campaign Analyzer**), built on the
-Claude Agent SDK for Python. A lead must never receive the wrong event link; that is enforced by code
-(Campaign Event Map + resolver + checks inside `guarded_send`), never by prompt wording.
+Email outreach for Founders & Funders: a React admin app plus the Python agent service that uses the
+**Claude Agent SDK**.
 
-**Admin front end:** the React "Cold Email System" app (`../Cold Email System FNF`). This service exposes a
-JSON admin API for it instead of the Jinja2 + HTMX pages in the original build prompt (decision recorded in
-`docs/architecture.md`).
-
-## Status
-
-| Milestone | State |
-|---|---|
-| M1 Skeleton, config, database, verification | Done, except running migrations on a live database (no Postgres yet) |
-| M2 to M12 | Not started |
-
-## Run locally
-
-Needs Python 3.12+, [uv](https://docs.astral.sh/uv/), and Docker (for Postgres 16 + pgvector).
-
-```bash
-cp .env.example .env      # fill in keys; both safety switches stay off
-uv sync                   # creates uv.lock on first run
-make dev                  # starts Postgres and runs migrations
-make test
-make web                  # http://localhost:8000/health/live
+```
+Cold Email System FNF/
+├── frontend/   React 18 + Vite + Tailwind admin app (Overview, Inbox, Follow-ups, Agents, Ask the Brain, Settings)
+│   └── src/lib/ai.js        calls the backend's Claude endpoints
+└── backend/    FastAPI + Claude Agent SDK + Postgres (the "F&F Outbound Agent System" build plan, M1 done)
+    ├── app/ai/claude.py     the only place that calls claude_agent_sdk.query
+    ├── app/api/ai.py        /api/ai/status, /api/ai/draft-reply, /api/ai/ask
+    ├── agents/registry.py   agent roles → model and limits
+    └── docs/                verified SDK and Instantly notes, architecture decisions
 ```
 
-Without uv (what was used to build M1): `python -m venv .venv`, then
-`.venv/Scripts/pip install -r requirements.lock.txt`, and run tests with `PYTHONPATH=. .venv/Scripts/python -m pytest`.
+The browser never sees an API key. In development Vite proxies `/api` to the backend on port 8000.
 
-Integration tests that need Postgres run when `TEST_DATABASE_URL` points at a reachable database.
+## Run it (Windows, no make/uv needed)
 
-## Safety defaults
+Backend (first time: copy `backend/.env.example` to `backend/.env` and set `ANTHROPIC_API_KEY`):
 
-`OUTBOUND_SEND_ENABLED=false` and `DEFAULT_CAMPAIGN_MODE=shadow`. Nothing reaches a real lead unless both are
-changed on purpose and the campaign's Event Map row is confirmed by an approver.
+```powershell
+cd backend
+.\.venv\Scripts\python -m app.roles web      # http://localhost:8000/health/live
+```
 
-## Docs
+Frontend, in a second terminal:
 
-- `docs/agent-sdk-notes.md`: Claude Agent SDK API, verified against the installed package
-- `docs/instantly-notes.md`: Instantly API v2 endpoints and fields, verified against the official docs
-- `docs/architecture.md`: components and decisions
+```powershell
+cd frontend
+npm run dev                                   # http://localhost:5174
+```
+
+Without the backend, or without a key, the app still works on its built-in sample data. The
+"Draft with Claude" button (Inbox) is disabled, and Ask the Brain uses its built-in answers.
+
+## What Claude does today
+
+- **Inbox → Draft with Claude**: writes a reply draft into the text box. A person still reviews it and clicks
+  "Approve & send" (which today only marks it sent in the sample data; nothing reaches Instantly).
+- **Ask the Brain**: answers questions using the campaign, inbox and follow-up data on screen.
+
+Each call runs with no tools, no file access and a cost cap, and the backend never sends email from these routes.
+
+## Tests
+
+```powershell
+cd backend;  $env:PYTHONPATH="."; .\.venv\Scripts\python -m pytest -q
+cd frontend; npm run build
+```

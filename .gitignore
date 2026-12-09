@@ -1,10 +1,22 @@
-.venv/
+# Local tool and editor config
+.claude/
+.agents/
+skills-lock.json
+
+# Secrets
+.env
+*.env.local
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Backend
+backend/.venv/
 __pycache__/
 *.pyc
-.env
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .coverage
 htmlcov/
-dist/
