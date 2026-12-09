@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     CLIConnectionError,
+    ResultError,
     ResultMessage,
     TextBlock,
 )
 from fastapi.testclient import TestClient
 
 from app.ai import claude as claude_mod
-from app.ai.claude import ClaudeCallFailed, ClaudeNotConfigured, build_options, run_claude
+from app.ai.claude import ClaudeCallFailed, ClaudeNotConfigured, build_options, deny_all_tools, run_claude
 from app.settings import Settings, get_settings
 
 
@@ -51,25 +55,87 @@ def fake_query(*messages: Any, captured: dict[str, Any] | None = None) -> Any:
     return _q
 
 
-def test_options_lock_claude_down() -> None:
-    o = build_options("reply_drafter", "sys", settings(ANTHROPIC_API_KEY="k", DEFAULT_MODEL="claude-test"))
+def test_options_lock_claude_down(tmp_path: Path) -> None:
+    o = build_options(
+        "reply_drafter", "sys", settings(ANTHROPIC_API_KEY="k", DEFAULT_MODEL="claude-test"), run_dir=tmp_path
+    )
     assert o.tools == [] and o.allowed_tools == []
+    assert {"Bash", "Read", "Write", "WebFetch", "Agent"} <= set(o.disallowed_tools)
     assert o.permission_mode == "dontAsk"
-    assert o.setting_sources == []
+    assert o.setting_sources == [] and o.skills == []
     assert o.strict_mcp_config is True
+    assert o.verbatim_prompts is True  # lead text never expands @paths or /commands
     assert o.model == "claude-test"  # model comes from config, not code
     assert o.max_budget_usd is not None and o.max_budget_usd <= 0.25
+    assert o.cwd == str(tmp_path / "cwd")
+    assert o.env["CLAUDE_CONFIG_DIR"] == str(tmp_path / "config")
+    assert o.env["ANTHROPIC_API_KEY"] == "k"
+    assert o.env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"
+    matcher = o.hooks["PreToolUse"][0]  # type: ignore[index]
+    assert matcher.on_failure == "block" and matcher.timeout == 10
+
+
+def test_server_secrets_not_passed_to_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INSTANTLY_API_KEY", "instantly-secret")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@h/d")
+    monkeypatch.setenv("SESSION_SECRET", "s")
+    o = build_options("brain", "sys", settings(ANTHROPIC_API_KEY="k"), run_dir=tmp_path)
+    assert o.env["INSTANTLY_API_KEY"] == "" and o.env["DATABASE_URL"] == "" and o.env["SESSION_SECRET"] == ""
     assert o.env["ANTHROPIC_API_KEY"] == "k"
 
 
-def test_missing_key_raises() -> None:
+async def test_hook_denies_every_tool() -> None:
+    out: Any = await deny_all_tools({"tool_name": "Bash"}, "t1", None)  # type: ignore[arg-type]
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_missing_key_raises(tmp_path: Path) -> None:
     with pytest.raises(ClaudeNotConfigured):
-        build_options("brain", "sys", settings())
+        build_options("brain", "sys", settings(), run_dir=tmp_path)
 
 
-def test_unknown_role_rejected() -> None:
+def test_unknown_role_rejected(tmp_path: Path) -> None:
     with pytest.raises(KeyError):
-        build_options("sender", "sys", settings(ANTHROPIC_API_KEY="k"))
+        build_options("sender", "sys", settings(ANTHROPIC_API_KEY="k"), run_dir=tmp_path)
+
+
+async def test_temp_dir_removed_after_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    cap: dict[str, Any] = {}
+    monkeypatch.setattr(claude_mod, "query", fake_query(result(), captured=cap))
+    await run_claude("brain", "sys", "q", settings(ANTHROPIC_API_KEY="k"))
+    run_dir = Path(cap["options"].cwd).parent
+    assert not run_dir.exists()
+
+
+async def test_result_error_keeps_cost(monkeypatch: pytest.MonkeyPatch) -> None:
+    err = ResultError("failed", data={"subtype": "error_max_turns", "terminal_reason": "max_turns"})
+    failed = result(subtype="error_max_turns", is_error=True, total_cost_usd=0.07)
+    monkeypatch.setattr(claude_mod, "query", fake_query(failed, err))
+    with pytest.raises(ClaudeCallFailed) as exc:
+        await run_claude("brain", "sys", "q", settings(ANTHROPIC_API_KEY="k"))
+    assert exc.value.cost_usd == 0.07
+    assert exc.value.retryable is False
+    assert exc.value.reason.startswith("result_error")
+
+
+async def test_success_with_api_error_is_failure_and_retryable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(claude_mod, "query", fake_query(result(is_error=True, api_error_status=529)))
+    with pytest.raises(ClaudeCallFailed) as exc:
+        await run_claude("brain", "sys", "q", settings(ANTHROPIC_API_KEY="k"))
+    assert exc.value.retryable is True
+
+
+async def test_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def slow(*, prompt: str, options: ClaudeAgentOptions) -> AsyncIterator[Any]:
+        await anyio.sleep(5)
+        yield result()
+
+    real = claude_mod.spec_for
+    monkeypatch.setattr(claude_mod, "spec_for", lambda role, s: replace(real(role, s), wall_clock_s=0.05))
+    monkeypatch.setattr(claude_mod, "query", slow)
+    with pytest.raises(ClaudeCallFailed) as exc:
+        await run_claude("brain", "sys", "q", settings(ANTHROPIC_API_KEY="k"))
+    assert exc.value.reason == "deadline" and exc.value.retryable
 
 
 async def test_run_returns_result_text(monkeypatch: pytest.MonkeyPatch) -> None:

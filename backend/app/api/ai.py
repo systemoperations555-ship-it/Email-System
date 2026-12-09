@@ -70,7 +70,9 @@ async def _call(role: str, system: str, prompt: str) -> AiOut:
     except ClaudeNotConfigured as exc:
         raise HTTPException(503, "Claude is not configured: set ANTHROPIC_API_KEY in backend/.env") from exc
     except ClaudeCallFailed as exc:
-        raise HTTPException(502, f"Claude call failed ({exc})") from exc
+        code = 504 if exc.reason == "deadline" else 502
+        hint = " Try again in a moment." if exc.retryable else ""
+        raise HTTPException(code, f"Claude call failed ({exc.reason}).{hint}") from exc
     return AiOut(text=r.text, model=r.model, cost_usd=r.cost_usd)
 
 

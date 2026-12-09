@@ -16,6 +16,7 @@ class AgentSpec:
     model: str
     max_turns: int
     max_budget_usd: float
+    wall_clock_s: float  # hard deadline for the whole run, enforced by the runner
 
 
 def spec_for(role: str, settings: Settings) -> AgentSpec:
@@ -27,6 +28,7 @@ def spec_for(role: str, settings: Settings) -> AgentSpec:
         model=settings.DEFAULT_MODEL,
         max_turns=2,
         max_budget_usd=min(settings.SPECIALIST_MAX_BUDGET_USD, 0.25),
+        wall_clock_s=90.0,
     )
 
 
