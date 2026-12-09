@@ -422,6 +422,11 @@ const zj = [{
     label: "Sequences & A/B",
     icon: ListOrderedIcon,
     desc: "Steps, subject lines, experiments"
+  }, {
+    to: "/outreach/event-map",
+    label: "Event Map",
+    icon: CalendarDaysIcon,
+    desc: "Campaign → Luma invite link"
   }]
 }, {
   to: "/agents",

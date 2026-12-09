@@ -1,6 +1,6 @@
 import React from "react";
 import clsx from "clsx";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   Archive as ArchiveIcon,
   ArchiveRestore as UnarchiveIcon,
@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { Badge, EmptyState, KeyValues, PageHeader, ProvBadge, StatStrip } from "../../components/ui.jsx";
 import { aiStatusHint, draftReply, useAiStatus } from "../../lib/ai.js";
+import { EMAIL_CAMPAIGNS, applyEventLink, useEventMap } from "../../lib/eventMap.js";
 import { xn } from "../../data/seed.js";
 import { Xi, ir, js, zb } from "../../lib/core.js";
 
@@ -290,6 +291,15 @@ export const CONVERSATIONS = [..._y.filter((m) => m.channel !== "LinkedIn"), ...
   .map(({ m }) => m);
 
 const initials = (name = "") => name.split(/\s+/).map((w) => w[0]).filter(Boolean).join("").slice(0, 2).toUpperCase();
+/* The campaign a reply came from decides which event link it may carry (Event Map).
+   Sample data: taken from the conversation, else the campaign that invites to the lead's event. */
+const campaignFor = (m, person) =>
+  m.campaign ??
+  (EMAIL_CAMPAIGNS.find((c) => c.channel === "Instantly" && person?.event && c.event === person.event) ??
+    EMAIL_CAMPAIGNS.find((c) => person?.event && c.event === person.event))?.id ??
+  null;
+const campaignName = (id) => EMAIL_CAMPAIGNS.find((c) => c.id === id)?.name ?? null;
+
 const personOf = (m) => zb.find((l) => l.id === m.lead) ?? (m.name ? { name: m.name, company: m.company } : null);
 const ownerName = (m) => ir[m.owner]?.name ?? xn.find((p) => p.id === m.owner)?.name ?? m.owner;
 
@@ -465,6 +475,7 @@ function OutreachInboxPage() {
   const [store, setStore] = React.useState(loadStore);
   const [drafts, setDrafts] = React.useState({});
   const ai = useAiStatus();
+  const { map: eventMap } = useEventMap();
   const [aiBusy, setAiBusy] = React.useState(null);
   const [aiNote, setAiNote] = React.useState({});
   // A conversation that a manual change moved out of the current filter stays
@@ -489,6 +500,7 @@ function OutreachInboxPage() {
       archived,
       replied,
       sentText: store.sent[m.id] ?? m.ourReply ?? null,
+      campaignId: campaignFor(m, personOf(m)),
       needsReply: !archived && !replied && !m.noReply && m.slaMins > 0,
       // A drafted reply is ready and waits for a person to approve it before anything is sent.
       awaitingApproval: !archived && !replied && !m.noReply && !!m.draft && !m.draft.startsWith("("),
@@ -551,7 +563,9 @@ function OutreachInboxPage() {
   };
 
   const send = (c) => {
-    const text = drafts[c.id] ?? c.draft;
+    const check = applyEventLink(drafts[c.id] ?? c.draft, c.campaignId, eventMap);
+    if (check.blocked) return; // the button is disabled too; this is the second check
+    const text = check.text;
     setStore((s) => ({ ...s, sent: { ...s.sent, [c.id]: text } }));
     keepInView(c, { ...c, replied: true }, "Reply sent");
   };
@@ -566,10 +580,13 @@ function OutreachInboxPage() {
         lead_name: c.person?.name,
         company: c.person?.company,
         intent: c.intent,
+        campaign: campaignName(c.campaignId) ?? undefined,
         event: c.entities,
         current_draft: drafts[c.id] ?? c.draft,
       });
-      setDrafts((d) => ({ ...d, [c.id]: r.text }));
+      // Claude writes [EVENT LINK]; the link itself comes only from the confirmed Event Map row.
+      const filled = applyEventLink(r.text, c.campaignId, eventMap);
+      setDrafts((d) => ({ ...d, [c.id]: filled.text }));
       setAiNote((n) => ({ ...n, [c.id]: { ok: true, text: `Drafted by Claude (${r.model}). Review before sending.` } }));
     } catch (e) {
       setAiNote((n) => ({ ...n, [c.id]: { ok: false, text: e.message } }));
@@ -585,6 +602,8 @@ function OutreachInboxPage() {
     ["Source", lead.source],
     ["Event", lead.event && js[lead.event]?.name],
   ];
+
+  const linkCheck = msg && !msg.replied ? applyEventLink(drafts[msg.id] ?? msg.draft ?? "", msg.campaignId, eventMap) : null;
 
   const allCount = countFor(FILTERS[0]);
   const needsReplyCount = convos.filter((c) => c.needsReply).length;
@@ -816,7 +835,9 @@ function OutreachInboxPage() {
                     <SparklesIcon size={14} className="text-accent" />
                     {msg.replied ? "Your reply" : msg.noReply ? "Drafted nudge" : "Drafted reply"}
                   </div>
-                  <div className="text-xs text-sub">Owner: {ownerName(msg)} · Guardian checks passed</div>
+                  <div className="text-xs text-sub">
+                    Owner: {ownerName(msg)} · Campaign: {campaignName(msg.campaignId) ?? "unknown"}
+                  </div>
                 </div>
                 <textarea
                   key={msg.id}
@@ -826,6 +847,12 @@ function OutreachInboxPage() {
                   aria-label={msg.noReply ? "Drafted nudge" : "Drafted reply"}
                   className={clsx("input min-h-[92px] w-full resize-y p-3 text-[13.5px] leading-relaxed", msg.replied && "text-sub")}
                 />
+                {linkCheck?.blocked && (
+                  <p className="mt-2 text-xs text-danger" role="alert">
+                    Can't approve: {linkCheck.reason}{" "}
+                    <Link to="/outreach/event-map" className="font-medium underline">Open Event Map</Link>
+                  </p>
+                )}
                 {aiNote[msg.id] && (
                   <p className={clsx("mt-2 text-xs", aiNote[msg.id].ok ? "text-sub" : "text-danger")} role="status">{aiNote[msg.id].text}</p>
                 )}
@@ -844,7 +871,7 @@ function OutreachInboxPage() {
                   )}
                   <button type="button" className="btn">Snooze</button>
                   <button type="button" className="btn">Assign</button>
-                  <button type="button" className="btn-primary" disabled={msg.replied} onClick={() => send(msg)}>
+                  <button type="button" className="btn-primary" disabled={msg.replied || linkCheck?.blocked} onClick={() => send(msg)}>
                     {msg.replied ? <CheckIcon size={14} /> : <SendIcon size={14} />}
                     {msg.replied ? "Sent" : "Approve & send"}
                   </button>
