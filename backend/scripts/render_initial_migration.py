@@ -13,7 +13,7 @@ from alembic.autogenerate import render_python_code
 from alembic.operations import ops
 from sqlalchemy import Enum
 
-from app.db import models  # noqa: F401
+from app.db import models
 from app.db.base import Base
 
 tables = Base.metadata.sorted_tables

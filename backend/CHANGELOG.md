@@ -1,5 +1,12 @@
 # Changelog
 
+## Cleanup (2026-12-14)
+
+- Removed empty placeholder packages (`app/admin`, `clients`, `core`, `db/repositories`, `orchestrator`, `queue`,
+  `runtime`, `sync`, `triggers`, `tools/`) and the empty `evals/` folder with its `make evals` target. They come
+  back when the milestone that needs them is built.
+- Removed the research notes and report; `docs/agent-sdk-notes.md` keeps the summary.
+
 ## Orchestrator supervision, custom integrations, Reply Drafter removed (2026-12-14)
 
 - The Orchestrator now supervises the team: `set_specialist_access` (narrows a specialist's own tools for one

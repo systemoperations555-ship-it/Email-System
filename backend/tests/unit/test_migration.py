@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from app.db import models  # noqa: F401
+from app.db import models
 from app.db.base import Base
 
 ROOT = Path(__file__).resolve().parents[2]

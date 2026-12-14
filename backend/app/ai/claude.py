@@ -1,7 +1,7 @@
 """Thin, hardened wrapper around the Claude Agent SDK (`claude_agent_sdk.query`).
 
 Each call starts its own Claude Code CLI subprocess. The SDK's defaults suit a developer laptop, not a
-server, so every call here (see reports/Claude Agent SDK system design.md):
+server, so every call here (see docs/agent-sdk-notes.md):
 
 - has no built-in tools (`tools=[]` plus a `disallowed_tools` backstop) and a PreToolUse hook that denies
   any tool call and fails closed (`on_failure="block"`), so Claude can only return text;

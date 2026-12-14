@@ -57,7 +57,7 @@ async def test_assistant_call_uses_saved_behavior_and_no_tools_note(client: Test
     client.put("/api/agents/brain/behavior", json={"text": "CUSTOM BRAIN RULES"})
     seen: dict = {}
 
-    async def fake_run(role, system, prompt, settings):  # noqa: ANN001
+    async def fake_run(role, system, prompt, settings):
         seen.update(role=role, system=system)
         return SimpleNamespace(text="ok", model="m", cost_usd=0.0)
 

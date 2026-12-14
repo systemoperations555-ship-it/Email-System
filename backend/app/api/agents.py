@@ -15,8 +15,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from agents.registry import BY_KEY, describe
-from agents.registry import default_prompt, prompt_for
+from agents.registry import BY_KEY, default_prompt, describe, prompt_for
 from agents.skills import SkillError, add_uploaded_skill, remove_uploaded_skill, reset_behavior, save_behavior
 from app.settings import get_settings
 

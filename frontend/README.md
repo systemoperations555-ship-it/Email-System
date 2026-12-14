@@ -9,7 +9,7 @@ Email-only version of the F&F Marketing System (`C:\Users\Kiran\FNF System`): sa
 
 ## Original README
 
-React rebuild of the F&F Marketing System (originally "Business Brain") (`design-reference/fnf-business-brain-standalone.html`), restyled with Apple's design language.
+React rebuild of the F&F Marketing System (originally "Business Brain"), restyled with Apple's design language.
 
 ## Run it
 
@@ -55,8 +55,6 @@ All pages are written against semantic tokens (`bg`, `panel`, `side`, `muted`, `
 ## About the code
 
 The original design shipped only as a compiled single-file bundle with no source. This project was recovered from that bundle: the libraries were swapped for their npm packages, the app code was split into the files above, and page components were named after their routes. Inside each file, local variable names are still the short compiled ones (`e`, `t`, `n`). Rename them as you work on a page.
-
-`scripts/design-import/` holds the scripts used for the recovery, in case a newer export of the design needs to be imported the same way.
 
 ## Design system
 

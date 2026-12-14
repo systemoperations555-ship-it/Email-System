@@ -1,4 +1,4 @@
-.PHONY: dev test migrate web worker scheduler evals lint types fmt
+.PHONY: dev test migrate web worker scheduler lint types fmt
 
 dev:        ## start Postgres and run migrations
 	docker compose up -d db
@@ -18,9 +18,6 @@ worker:
 
 scheduler:
 	uv run python -m app.roles scheduler
-
-evals:
-	uv run python evals/run_evals.py
 
 lint:
 	uv run ruff check . && uv run ruff format --check .
