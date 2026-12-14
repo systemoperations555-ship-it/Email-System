@@ -85,3 +85,24 @@ def test_unknown_or_bad_names_are_404(client: TestClient) -> None:
     assert client.put("/api/skills/no-such-skill", json=payload).status_code == 404
     assert client.put("/api/skills/..", json=payload).status_code in (404, 405)
     assert client.delete("/api/skills/no-such-skill/edit").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "description",
+    ['Use when the lead says "stop"', '"Stop" means stop.', "'Quoted' and 'more'", '"Fully quoted"'],
+)
+def test_quotes_at_the_edges_of_a_description_survive_a_save(client: TestClient, description: str) -> None:
+    r = client.put("/api/skills/fnf-voice", json={"description": description, "body": NEW_BODY})
+    assert r.status_code == 200, r.text
+    assert r.json()["description"] == description
+    assert _skill(client, "reply_agent", "fnf-voice")["description"] == description
+
+
+def test_parse_skill_removes_only_a_matching_pair_of_quotes() -> None:
+    def desc(value: str) -> str:
+        return skills.parse_skill(f"---\nname: x\ndescription: {value}\n---\nbody")[0]["description"]
+
+    assert desc('"wrapped"') == "wrapped"
+    assert desc("'wrapped'") == "wrapped"
+    assert desc('ends with "stop"') == 'ends with "stop"'
+    assert desc("""'mixed\"""") == """'mixed\""""

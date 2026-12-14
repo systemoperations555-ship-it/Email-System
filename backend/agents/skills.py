@@ -66,8 +66,20 @@ def parse_skill(text: str) -> tuple[dict[str, str], str]:
     for line in m.group(1).splitlines():
         key, sep, value = line.partition(":")
         if sep:
-            meta[key.strip()] = value.strip().strip('"').strip("'")
+            meta[key.strip()] = _unquote(value.strip())
     return meta, m.group(2).strip()
+
+
+def _unquote(value: str) -> str:
+    """Remove one pair of matching quotes around a frontmatter value, and nothing else."""
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
+def _frontmatter_value(value: str) -> str:
+    """Quote a value that starts or ends with a quote mark, so _unquote gives it back unchanged."""
+    return f'"{value}"' if value[:1] in "\"'" or value[-1:] in "\"'" else value
 
 
 @cache
@@ -198,7 +210,7 @@ def edit_skill(name: str, description: str, body: str) -> Skill:
     if not _NAME.match(name):
         raise SkillError(f"invalid skill name: {name!r}")
     description, body = _check_content(description, body)
-    content = f"---\nname: {name}\ndescription: {description}\n---\n\n{body}\n"
+    content = f"---\nname: {name}\ndescription: {_frontmatter_value(description)}\n---\n\n{body}\n"
     if (SKILLS_DIR / name / "SKILL.md").is_file():
         base = load_skill(name)
         if description == " ".join(base.description.split()) and body == base.body:
@@ -291,7 +303,7 @@ def add_uploaded_skill(agent: str, text: str, builtin: tuple[str, ...]) -> Skill
         raise SkillError(f"{agent} already has the built-in skill {skill.name}.")
     if skill.name not in names and len(names) >= MAX_UPLOADED_PER_AGENT:
         raise SkillError(f"An agent can have at most {MAX_UPLOADED_PER_AGENT} uploaded skills. Remove one first.")
-    meta_desc = skill.description.replace("\n", " ")
+    meta_desc = _frontmatter_value(skill.description.replace("\n", " "))
     content = f"---\nname: {skill.name}\ndescription: {meta_desc}\n---\n\n{skill.body}\n"
     # Uploaded skills are stored by name and can be shared. Never let one agent's upload silently
     # change the text another agent runs with.
