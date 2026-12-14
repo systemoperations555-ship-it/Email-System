@@ -8,7 +8,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.db import models
+from app.db import models  # noqa: F401  (registers tables)
 from app.db.base import Base
 from app.settings import get_settings
 

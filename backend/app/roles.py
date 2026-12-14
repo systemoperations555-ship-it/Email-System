@@ -27,7 +27,7 @@ def main(argv: list[str]) -> int:
     if role == "web":
         import uvicorn
 
-        uvicorn.run("app.api.main:app", host="0.0.0.0", port=8000, proxy_headers=True)
+        uvicorn.run("app.api.main:app", host="0.0.0.0", port=8000, proxy_headers=True)  # noqa: S104
         return 0
     # worker and scheduler are implemented in M3 (Procrastinate).
     log.error("role not implemented yet", role=role, milestone="M3")
