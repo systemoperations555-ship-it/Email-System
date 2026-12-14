@@ -450,7 +450,7 @@ ALTER TABLE public.review_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.agent_transcripts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.tool_calls ENABLE ROW LEVEL SECURITY;
 
--- Frontend shared store: workflows, agent behavior edits, approvals and other app settings.
+-- Frontend shared store: workflows, approvals and other app settings.
 CREATE TABLE public.app_store (
     collection text NOT NULL,
     id text NOT NULL,
@@ -459,10 +459,7 @@ CREATE TABLE public.app_store (
     PRIMARY KEY (collection, id)
 );
 ALTER TABLE public.app_store ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "app can read" ON public.app_store FOR SELECT TO anon, authenticated USING (true);
-CREATE POLICY "app can insert" ON public.app_store FOR INSERT TO anon, authenticated WITH CHECK (true);
-CREATE POLICY "app can update" ON public.app_store FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (true);
-CREATE POLICY "app can delete" ON public.app_store FOR DELETE TO anon, authenticated USING (true);
+-- Access policies: run docs/supabase_lock_app_store.sql next (signed-in team members only).
 ALTER PUBLICATION supabase_realtime ADD TABLE public.app_store;
 
 COMMIT;

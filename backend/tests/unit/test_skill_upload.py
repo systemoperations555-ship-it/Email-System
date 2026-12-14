@@ -100,3 +100,14 @@ def test_snapshot_ignores_uploaded_skills(client: TestClient) -> None:
 
     client.post("/api/agents/brain/skills", json={"content": GOOD})
     assert "sponsor-free-faq" not in export_agents.render()
+
+
+def test_upload_cannot_change_another_agents_skill(client: TestClient) -> None:
+    assert client.post("/api/agents/reply_agent/skills", json={"content": GOOD}).status_code == 201
+    other = GOOD.replace("short and friendly", "long and formal")
+    assert other != GOOD
+    r = client.post("/api/agents/brain/skills", json={"content": other})
+    assert r.status_code == 422 and "reply_agent" in r.json()["detail"]
+    assert "sponsor-free-faq" not in _skill_names(client, "brain")
+    # the same text can be shared
+    assert client.post("/api/agents/brain/skills", json={"content": GOOD}).status_code == 201

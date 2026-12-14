@@ -19,7 +19,7 @@ import {
 import { Badge, EmptyState, Switch } from "../../components/ui.jsx";
 import {
   ACTIONS, CATEGORIES, SAMPLE, TERMINAL, TRIGGERS, duplicateStep, findStep, insertStep, newStep, newTrigger, removeStep, saveWorkflow,
-  simulate, stepIssues, stepTitle, updateStep, useWorkflows, workflowIssues,
+  isAtEnd, simulate, stepIssues, stepTitle, updateStep, useWorkflows, workflowIssues,
 } from "../../lib/workflows.js";
 import { BranchEditor, Field, FieldLabel, OutputsList } from "./workflowForms.jsx";
 
@@ -44,14 +44,27 @@ function useEditable(initial) {
 function useAutosave(wf) {
   const [status, setStatus] = React.useState("saved");
   const first = React.useRef(true);
+  const pending = React.useRef(null); // the edit waiting for its debounced save
+  const alive = React.useRef(true);
   React.useEffect(() => {
     if (first.current) { first.current = false; return undefined; }
+    pending.current = wf;
     setStatus("saving");
     const t = setTimeout(() => {
-      saveWorkflow(wf).then(() => setStatus("saved")).catch(() => setStatus("error"));
+      pending.current = null;
+      saveWorkflow(wf).then(() => alive.current && setStatus("saved")).catch(() => alive.current && setStatus("error"));
     }, 700);
     return () => clearTimeout(t);
   }, [wf]);
+  // Leaving the builder must not drop the last edit: save it right away instead of waiting.
+  React.useEffect(() => {
+    alive.current = true;
+    const flush = () => {
+      if (pending.current) { const w = pending.current; pending.current = null; saveWorkflow(w).catch(() => {}); }
+    };
+    window.addEventListener("pagehide", flush);
+    return () => { alive.current = false; window.removeEventListener("pagehide", flush); flush(); };
+  }, []);
   return status;
 }
 
@@ -126,12 +139,12 @@ function StepList({ steps, branchId, ctx }) {
             ) : TERMINAL(s.type) ? (
               <><Line h={20} /><EndPill /></>
             ) : (
-              <AddButton onClick={() => ctx.pick(branchId, i + 1, i + 1 === steps.length)} />
+              <AddButton onClick={() => ctx.pick(branchId, i + 1)} />
             )}
           </React.Fragment>
         );
       })}
-      {!steps.length && <AddButton onClick={() => ctx.pick(branchId, 0, true)} label="Add the first step" />}
+      {!steps.length && <AddButton onClick={() => ctx.pick(branchId, 0)} label="Add the first step" />}
       {open && <EndPill />}
     </div>
   );
@@ -154,7 +167,7 @@ function Branches({ step, ctx }) {
             >
               {b.name}
             </button>
-            <AddButton onClick={() => ctx.pick(b.id, 0, b.steps.length === 0)} />
+            <AddButton onClick={() => ctx.pick(b.id, 0)} />
             {b.steps.length > 0 && <StepList steps={b.steps} branchId={b.id} ctx={ctx} />}
             {b.steps.length === 0 && <EndPill />}
           </div>
@@ -433,12 +446,21 @@ function Builder({ initial }) {
   const [panel, setPanel] = React.useState(null);
   const [tab, setTab] = React.useState("builder");
   const issues = workflowIssues(wf);
+  const [notice, setNotice] = React.useState(null);
+  // A published workflow must stay valid. If an edit breaks it, move it back to draft so the broken
+  // version is never saved as published.
+  React.useEffect(() => {
+    if (wf.status === "published" && issues.length > 0) {
+      set((w) => ({ ...w, status: "draft" }));
+      setNotice(`Moved back to draft: ${issues.length} thing${issues.length > 1 ? "s" : ""} to finish before it can run again.`);
+    }
+  }, [wf.status, issues.length, set]);
   const selected = panel?.kind === "step" || panel?.kind === "trigger" ? panel.id : null;
 
   const ctx = {
     wf, selected,
     select: (id) => setPanel(wf.triggers.some((t) => t.id === id) ? { kind: "trigger", id } : { kind: "step", id }),
-    pick: (branchId, index, atEnd) => setPanel({ kind: "picker", branchId, index, atEnd }),
+    pick: (branchId, index) => setPanel({ kind: "picker", branchId, index }),
     pickTrigger: () => setPanel({ kind: "triggerPicker" }),
     duplicate: (id) => set((w) => duplicateStep(w, id)),
     remove: (id) => { set((w) => removeStep(w, id)); setPanel((p) => (p?.id === id ? null : p)); },
@@ -458,8 +480,8 @@ function Builder({ initial }) {
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const publish = () => set((w) => ({ ...w, status: w.status === "published" ? "draft" : "published" }));
-  const actionItems = Object.entries(ACTIONS).filter(([, d]) => (panel?.kind === "picker" && !panel.atEnd ? !d.terminal : true)).map(([type, d]) => ({ type, ...d }));
+  const publish = () => { setNotice(null); set((w) => ({ ...w, status: w.status === "published" ? "draft" : "published" })); };
+  const actionItems = Object.entries(ACTIONS).filter(([, d]) => (panel?.kind === "picker" && !isAtEnd(wf, panel.branchId, panel.index) ? !d.terminal : true)).map(([type, d]) => ({ type, ...d }));
   const triggerItems = Object.entries(TRIGGERS).map(([type, d]) => ({ type, cat: "trigger", ...d }));
 
   let side = null;
@@ -508,6 +530,14 @@ function Builder({ initial }) {
           </button>
         </div>
       </div>
+      {notice && (
+        <div className="flex items-center gap-2 border-b border-line bg-warning-soft px-4 py-2 text-xs text-warning" role="status">
+          <AlertIcon size={13} className="shrink-0" />
+          <span className="flex-1">{notice}</span>
+          <button type="button" className="font-medium underline" onClick={() => setPanel({ kind: "issues" })}>Show what to fix</button>
+          <button type="button" className="icon-btn !h-6 !w-6" aria-label="Dismiss" onClick={() => setNotice(null)}><XIcon size={12} /></button>
+        </div>
+      )}
 
       {tab === "settings" ? (
         <SettingsTab wf={wf} set={set} />

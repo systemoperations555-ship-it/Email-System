@@ -208,7 +208,10 @@ def _save_assignments(data: dict[str, list[str]]) -> None:
 
 
 def add_uploaded_skill(agent: str, text: str, builtin: tuple[str, ...]) -> Skill:
-    """Validate, save and assign an uploaded skill to one agent. Re-uploading a name replaces its text."""
+    """Validate, save and assign an uploaded skill to one agent.
+
+    Re-uploading a name replaces its text, unless another agent uses that name with different text.
+    """
     skill = validate_skill_text(text)
     data = uploaded_assignments()
     names = data.get(agent, [])
@@ -217,7 +220,17 @@ def add_uploaded_skill(agent: str, text: str, builtin: tuple[str, ...]) -> Skill
     if skill.name not in names and len(names) >= MAX_UPLOADED_PER_AGENT:
         raise SkillError(f"An agent can have at most {MAX_UPLOADED_PER_AGENT} uploaded skills. Remove one first.")
     meta_desc = skill.description.replace("\n", " ")
-    _write_atomic(UPLOADED_DIR / skill.name / "SKILL.md", f"---\nname: {skill.name}\ndescription: {meta_desc}\n---\n\n{skill.body}\n")
+    content = f"---\nname: {skill.name}\ndescription: {meta_desc}\n---\n\n{skill.body}\n"
+    # Uploaded skills are stored by name and can be shared. Never let one agent's upload silently
+    # change the text another agent runs with.
+    others = sorted(a for a, v in data.items() if a != agent and skill.name in v)
+    path = UPLOADED_DIR / skill.name / "SKILL.md"
+    if others and path.is_file() and path.read_text(encoding="utf-8") != content:
+        raise SkillError(
+            f"{', '.join(others)} already uses a different skill called {skill.name}. "
+            "Give this one another name, or remove that one first."
+        )
+    _write_atomic(path, content)
     if skill.name not in names:
         data[agent] = [*names, skill.name]
         _save_assignments(data)

@@ -9,6 +9,10 @@
 
   It is used when VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY are set (frontend/.env.local).
   Without them the app falls back to saving in this browser.
+
+  Access needs a signed-in team member: the table's row-level security only lets authenticated users
+  whose email is in public.app_members read or write (backend/docs/supabase_lock_app_store.sql).
+  The anon key alone can do nothing. Sign-in is handled by components/AuthGate.jsx.
 */
 import { createClient } from "@supabase/supabase-js";
 
@@ -16,7 +20,7 @@ const URL = import.meta.env.VITE_SUPABASE_URL;
 const KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 const TABLE = "app_store";
 
-const client = URL && KEY ? createClient(URL, KEY, { auth: { persistSession: false } }) : null;
+const client = URL && KEY ? createClient(URL, KEY, { auth: { persistSession: true, autoRefreshToken: true } }) : null;
 
 const snap = (rows) => ({
   metadata: { fromCache: false },
@@ -76,9 +80,15 @@ function collection(name) {
       let alive = true;
       const refresh = () => load().then((rows) => alive && onNext(snap(rows))).catch((e) => alive && onError?.(e));
       refresh();
+      // Realtime can't filter DELETE events, so deletes are received unfiltered and matched here on
+      // the primary key (collection, id), which Postgres always includes in a delete's old record.
       const channel = client
         .channel(`app_store:${name}:${Math.random().toString(36).slice(2, 8)}`)
-        .on("postgres_changes", { event: "*", schema: "public", table: TABLE, filter: `collection=eq.${name}` }, refresh)
+        .on("postgres_changes", { event: "INSERT", schema: "public", table: TABLE, filter: `collection=eq.${name}` }, refresh)
+        .on("postgres_changes", { event: "UPDATE", schema: "public", table: TABLE, filter: `collection=eq.${name}` }, refresh)
+        .on("postgres_changes", { event: "DELETE", schema: "public", table: TABLE }, (payload) => {
+          if (!payload.old?.collection || payload.old.collection === name) refresh();
+        })
         .subscribe();
       listeners.add(channel);
       return () => {
@@ -92,3 +102,22 @@ function collection(name) {
 
 /** Firestore-style db object, or null when Supabase is not configured. */
 export const supabaseDb = client ? { collection } : null;
+
+/** Team sign-in (Supabase Auth, email and password). Null when Supabase is not configured. */
+export const supabaseAuth = client
+  ? {
+    getSession: async () => (await client.auth.getSession()).data.session,
+    onChange: (fn) => client.auth.onAuthStateChange((_event, session) => fn(session)).data.subscription,
+    signIn: async (email, password) => {
+      const { error } = await client.auth.signInWithPassword({ email, password });
+      if (error) throw new Error(error.message === "Invalid login credentials" ? "That email and password don't match a team account." : error.message);
+    },
+    signOut: () => client.auth.signOut(),
+    /** True when the signed-in email is on the team list (public.app_members). */
+    isMember: async (email) => {
+      const { data, error } = await client.from("app_members").select("email").eq("email", String(email).toLowerCase()).maybeSingle();
+      if (error) throw new Error(error.message);
+      return !!data;
+    },
+  }
+  : null;

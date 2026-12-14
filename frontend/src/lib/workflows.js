@@ -379,15 +379,24 @@ function listFor(wf, branchId) {
   return list;
 }
 
+/** True when a step inserted at this position would be the last in its list. */
+export function isAtEnd(wf, branchId, index) {
+  const list = listFor(wf, branchId);
+  return !list || index >= list.length;
+}
+
 export function insertStep(wf, branchId, index, step) {
+  const list0 = listFor(wf, branchId);
+  if (!list0) return wf;
+  // "Go to" and "End" can only be last: inserting one mid-list would delete the steps after it.
+  if (TERMINAL(step.type) && !step.branches && index < list0.length) return wf;
   const next = clone(wf);
   const list = listFor(next, branchId);
-  if (!list) return wf;
   list.splice(index, 0, step);
-  // Nothing may follow a branching or terminal step: move the rest into its first branch, or drop "end"-style tails.
-  if (TERMINAL(step.type) && list.length > index + 1) {
+  // Nothing may follow a branching step: move the rest into its first branch.
+  if (step.branches && list.length > index + 1) {
     const tail = list.splice(index + 1);
-    if (step.branches) step.branches[0].steps.push(...tail);
+    step.branches[0].steps.push(...tail);
   }
   return next;
 }
@@ -400,9 +409,13 @@ export function updateStep(wf, id, patch) {
 
 export function removeStep(wf, id) {
   const next = clone(wf);
-  walk(next.steps, (s, list, i) => { if (s.id === id) list.splice(i, 1); });
-  // Clear "go to" targets that pointed at it.
-  walk(next.steps, (s) => { if (s.type === "goto" && s.config.target === id) s.config.target = ""; });
+  let removed = null;
+  walk(next.steps, (s, list, i) => { if (!removed && s.id === id) { removed = s; list.splice(i, 1); } });
+  if (!removed) return wf;
+  // Clear "go to" targets that pointed at it or at any step inside its branches.
+  const gone = new Set([removed.id]);
+  removed.branches?.forEach((b) => walk(b.steps, (s) => gone.add(s.id)));
+  walk(next.steps, (s) => { if (s.type === "goto" && gone.has(s.config?.target)) s.config.target = ""; });
   return next;
 }
 
@@ -488,6 +501,11 @@ export function workflowIssues(wf) {
   wf.triggers.forEach((t) => stepIssues(t).forEach((text) => issues.push({ id: t.id, text: `${TRIGGERS[t.type].label}: ${text}` })));
   if (!wf.steps.length) issues.push({ id: null, text: "Add at least one action" });
   walk(wf.steps, (s) => stepIssues(s).forEach((text) => issues.push({ id: s.id, text: `${stepTitle(s)}: ${text}` })));
+  // A "go to" must point at a step that still exists.
+  walk(wf.steps, (s) => {
+    const target = s.type === "goto" ? s.config?.target : "";
+    if (target && !findStep(wf, target)) issues.push({ id: s.id, text: `${stepTitle(s)}: the step it goes to no longer exists` });
+  });
   return issues;
 }
 
