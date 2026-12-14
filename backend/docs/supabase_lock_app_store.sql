@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS public.app_members (
 ALTER TABLE public.app_members ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.app_members FROM anon;
 REVOKE INSERT, UPDATE, DELETE ON public.app_members FROM authenticated;
+-- Explicit grants: newer Supabase projects do not grant table access to `authenticated` by default.
+GRANT SELECT ON public.app_members TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.app_store TO authenticated;
 DROP POLICY IF EXISTS "members can see themselves" ON public.app_members;
 CREATE POLICY "members can see themselves" ON public.app_members
     FOR SELECT TO authenticated
