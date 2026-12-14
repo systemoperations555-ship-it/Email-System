@@ -1,62 +1,25 @@
 import React from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import clsx from "clsx";
-import { Area, AreaChart, Bar, BarChart, CartesianGrid, ComposedChart, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import {
-  Activity as ActivityIcon,
-  AlertTriangle as AlertTriangleIcon,
-  ArrowRight as ArrowRightIcon,
-  CalendarCheck as CalendarCheckIcon,
-  CalendarPlus as CalendarPlusIcon,
-  ChartColumn as ChartColumnIcon,
-  Eye as EyeIcon,
-  MailCheck as MailCheckIcon,
-  MessageSquare as MessageSquareIcon,
-  Percent as PercentIcon,
-  Reply as ReplyIcon,
-  Send as SendIcon,
-  ThumbsUp as ThumbsUpIcon,
-  Ticket as TicketIcon,
-  Trophy as TrophyIcon,
-  UserCheck as UserCheckIcon,
-  UserPlus as UserPlusIcon,
-  Users as UsersIcon,
-} from "lucide-react";
-import {
-  Badge, DateInput, EmptyState, Field, FilterBar, KeyValues, MetricCard, MetricGrid, Panel, ProgressBar, ProvBadge,
-  Section, Segmented, SimpleTable,
-} from "../../components/ui.jsx";
-import { He, _v } from "../../data/seed.js";
-import { An, Ds } from "../../lib/core.js";
-import {
-  CITIES, DATA_START, DEFAULT_RANGE, EMAIL_LIVE_FROM, LINKEDIN_LIVE_FROM, RANGE_PRESETS, SNAPSHOT,
-  emailRegistrationsOf, eventsInRange, formatDay, formatRange, registrationsBySource, resolveRange, summarize, summarizeWithPrevious, timeSeries,
-} from "./channelData.js";
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Activity as ActivityIcon, AlertTriangle as AlertTriangleIcon, CalendarCheck as CalendarCheckIcon, CalendarPlus as CalendarPlusIcon, ChartColumn as ChartColumnIcon, Eye as EyeIcon, MailCheck as MailCheckIcon, Reply as ReplyIcon, Send as SendIcon, ThumbsUp as ThumbsUpIcon, Ticket as TicketIcon } from "lucide-react";
+import { DateInput, EmptyState, Field, FilterBar, KeyValues, MetricCard, MetricGrid, Panel, ProgressBar, ProvBadge, Section, Segmented, SimpleTable } from "../../components/ui.jsx";
+import { _v } from "../../data/seed.js";
+import { Ds } from "../../lib/core.js";
+import { CITIES, DATA_START, DEFAULT_RANGE, RANGE_PRESETS, SNAPSHOT, emailRegistrationsOf, eventsInRange, formatDay, formatRange, registrationsBySource, resolveRange, summarize, summarizeWithPrevious, timeSeries } from "./channelData.js";
 
 /* ---------------------------------------------------------------- */
 /* Static reference tables kept from the previous page               */
 /* ---------------------------------------------------------------- */
 
 /** Lead source performance, all time (not split by date). */
-const LEAD_SOURCES = [
-  { source: "Past registrants (warm)", leads: 640, registrations: 22, prov: "live" },
-  { source: "Sales Nav / LinkedIn", leads: 820, registrations: 8, prov: "live" },
-  { source: "Data Moon · founder titles", leads: 5200, registrations: 41, prov: "sample" },
-  { source: "Data Moon · VC intent", leads: 1900, registrations: 23, prov: "sample" },
-  { source: "Crunchbase → Data Moon", leads: 1100, registrations: 17, prov: "sample" },
-  { source: "Store Leads (e-com)", leads: 326, registrations: 6, prov: "sample" },
-  { source: "Meta ads", leads: 0, registrations: 41, prov: "live" },
-];
+const LEAD_SOURCES = [];
 
 /** Campaign channels shown in each channel tab. */
 const CAMPAIGN_CHANNELS = {
   email: ["Instantly", "Team email"],
-  linkedin: ["LinkedIn (Ulinc)"],
   events: ["Luma blast"],
 };
-
-/** Neutral/negative split of non-positive replies (sample classifier output: 84 neutral, 41 negative). */
-const NEUTRAL_SHARE = 84 / 125;
 
 /* ---------------------------------------------------------------- */
 /* Formatting and deltas                                             */
@@ -87,15 +50,11 @@ function rateDelta(current, previous, better = "up") {
 }
 
 const numberTooltip = (value) => (typeof value === "number" ? value.toLocaleString() : value);
-const percentTooltip = (value) => (typeof value === "number" ? `${value.toFixed(1)}%` : value);
-
 /* ---------------------------------------------------------------- */
 /* URL state: date range and city (shared by every analysis view)    */
 /* ---------------------------------------------------------------- */
 
 /** Query keys that carry the date range. Kept when linking between analysis views. */
-export const RANGE_KEYS = ["range", "from", "to"];
-
 /** Merge changes into the current search params (null or "" removes a key). Replaces history. */
 export function useParamUpdater() {
   const [params, setParams] = useSearchParams();
@@ -131,15 +90,6 @@ export function useCityParam() {
   const city = CITIES.includes(params.get("city")) ? params.get("city") : "all";
   const setCity = (value) => update({ city: value === "all" ? null : value });
   return [city, setCity];
-}
-
-/** Build a link to `path` (may carry its own query) that keeps the current date range params. */
-export function withRangeParams(path, params) {
-  const [base, query = ""] = path.split("?");
-  const next = new URLSearchParams(query);
-  for (const key of RANGE_KEYS) if (params.get(key)) next.set(key, params.get(key));
-  const qs = next.toString();
-  return qs ? `${base}?${qs}` : base;
 }
 
 /** Date range presets plus custom dates. Uses the URL-backed range unless props are passed. */
@@ -254,163 +204,6 @@ const HISTORY_SHOW_RATE = HISTORY_EVENTS.showRate ?? 0;
 /* Overview                                                          */
 /* ---------------------------------------------------------------- */
 
-export function OverviewAnalysis({ range: rangeProp, chart: chartProp, emailTo = "/outreach?view=analysis" }) {
-  const own = useDateRange();
-  const range = rangeProp ?? own.range;
-  const chart = chartProp ?? Ds();
-  const [params] = useSearchParams();
-  const emailLink = withRangeParams(emailTo, params);
-  const { current: now, previous: prev } = summarizeWithPrevious("overview", range.from, range.to);
-  const { email, linkedin, events } = now.channels;
-  const series = timeSeries(range.from, range.to);
-  const hasConversions = series.rows.some((r) => r.emailConversions || r.linkedinConversions || r.eventConversions);
-
-  const channels = [
-    { key: "email", name: "Email", volumeLabel: "emails sent", responseLabel: "replies", color: chart.s1, ...pickRates(email), prov: email.prov.sent },
-    { key: "linkedin", name: "LinkedIn", volumeLabel: "connection requests", responseLabel: "replies", color: chart.s2, ...pickRates(linkedin), prov: linkedin.prov.requests },
-    { key: "events", name: "Events (Luma invites)", volumeLabel: "invitations", responseLabel: "opened or clicked", color: chart.s3, ...pickRates(events), prov: events.prov.invitations },
-  ];
-  const ranked = [...channels].sort((a, b) => (b.conversionRate ?? -1) - (a.conversionRate ?? -1));
-  const best = ranked[0]?.conversionRate ? ranked[0].key : null;
-  const hasVolume = channels.some((c) => c.volume > 0);
-  const comparisonData = channels.map((c) => ({
-    channel: c.name.replace(" (Luma invites)", ""),
-    "Response rate": c.responseRate == null ? 0 : +(c.responseRate * 100).toFixed(2),
-    "Conversion rate": c.conversionRate == null ? 0 : +(c.conversionRate * 100).toFixed(2),
-  }));
-
-  return (
-    <>
-      <Section title="Performance overview" sub="All outreach channels combined, compared with the previous period">
-        <MetricGrid cols={5}>
-          <MetricCard icon={SendIcon} label="Total touches" value={fmt(now.touches)} prov={now.prov.touches} {...countDelta(now.touches, prev.touches)} hint="emails, LinkedIn, invites" />
-          <MetricCard icon={ReplyIcon} label="Total responses" value={fmt(now.responses)} prov={now.prov.responses} {...countDelta(now.responses, prev.responses)} hint={`${pct(now.responseRate)} of touches`} />
-          <MetricCard icon={TicketIcon} label="Conversions (registrations)" value={fmt(now.registrations)} prov="live" {...countDelta(now.registrations, prev.registrations)} hint={`${fmt(now.attributed)} traced to a channel`} />
-          <MetricCard icon={PercentIcon} label="Blended conversion rate" value={pct(now.conversionRate, 2)} prov={now.prov.conversionRate} {...rateDelta(now.conversionRate, prev.conversionRate)} hint="traced regs ÷ touches" />
-          <MetricCard icon={UsersIcon} label="Attendance" value={fmt(now.attendance)} prov="live" {...countDelta(now.attendance, prev.attendance)} hint={`${now.eventsHeld} event${now.eventsHeld === 1 ? "" : "s"} held`} />
-        </MetricGrid>
-        <p className="text-[12px] text-sub mt-3">
-          A conversion is a Luma registration. "Traced" means the registration carried an email, LinkedIn or Luma-blast source code; most registrations carry no code, so channel numbers undercount.
-        </p>
-      </Section>
-
-      <Section title="Channel comparison" sub="Which channel turns outreach into registrations best">
-        <div className="grid gap-4 lg:grid-cols-[1fr_1.3fr] items-start">
-          <Panel title="Response and conversion rate" sub="Per channel, as a share of volume">
-            {hasVolume ? (
-              <div className="h-64">
-                <ResponsiveContainer>
-                  <BarChart data={comparisonData} margin={{ left: -12, right: 8, top: 8 }}>
-                    <CartesianGrid stroke={chart.grid} vertical={false} />
-                    <XAxis dataKey="channel" {...chart.axis} />
-                    <YAxis {...chart.axis} tickFormatter={(v) => `${v}%`} />
-                    <Tooltip {...chart.tooltip} formatter={percentTooltip} />
-                    <Legend wrapperStyle={{ fontSize: 12, color: chart.text }} />
-                    <Bar isAnimationActive={false} dataKey="Response rate" fill={chart.s1} radius={[4, 4, 0, 0]} />
-                    <Bar isAnimationActive={false} dataKey="Conversion rate" fill={chart.s3} radius={[4, 4, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            ) : <ChartEmpty />}
-          </Panel>
-          <Panel title="Channel ranking" sub="Sorted by conversion rate">
-            {hasVolume ? (
-              <>
-                <SimpleTable head={["Channel", "Volume", "Responses", "Response rate", "Conversions", "Conv. rate"]}>
-                  {ranked.map((c) => (
-                    <tr key={c.key} className={clsx(c.key === best && "font-medium")}>
-                      <td className="py-2 pr-3">
-                        <div className="flex items-center gap-2 whitespace-nowrap">
-                          <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ background: c.color }} aria-hidden="true" />
-                          {c.key === "email"
-                            ? <Link to={emailLink} className="text-accent hover:underline" title="Open email analysis">{c.name}</Link>
-                            : <span>{c.name}</span>}
-                          <ProvBadge prov={c.prov} compact />
-                        </div>
-                        {c.key === best && <div className="mt-1"><Badge tone="good"><TrophyIcon size={11} />Best conversion rate</Badge></div>}
-                      </td>
-                      <td className="pr-3 num" title={c.volumeLabel}>{fmt(c.volume)}</td>
-                      <td className="pr-3 num" title={c.responseLabel}>{fmt(c.responses)}</td>
-                      <td className="pr-3 num">{pct(c.responseRate)}</td>
-                      <td className="pr-3 num">{fmt(c.conversions)}</td>
-                      <td className={clsx("num", c.key === best && "text-success")}>{pct(c.conversionRate, 2)}</td>
-                    </tr>
-                  ))}
-                </SimpleTable>
-                <p className="text-[12px] text-sub mt-3">
-                  <Link to={emailLink} className="inline-flex items-center gap-1 text-accent font-medium hover:underline mr-1.5">Email analysis<ArrowRightIcon size={12} /></Link>
-                  Volume: emails sent, connection requests, Luma invitations. Responses: human replies, LinkedIn replies, invitations opened or clicked.
-                  Cost per conversion is not tracked for these channels; for reference, Meta ads cost ${An.costPerResult.toFixed(2)} per registration (all time).
-                </p>
-              </>
-            ) : <ChartEmpty />}
-          </Panel>
-        </div>
-      </Section>
-
-      <Section title="Conversions over time" sub={`Registrations traced to each channel, ${series.granularity === "day" ? "daily" : "weekly"}`}>
-        <Panel title="Registrations by channel" action={<ProvBadge prov="live" />}>
-          {hasConversions ? (
-            <div className="h-72">
-              <ResponsiveContainer>
-                <LineChart data={series.rows} margin={{ left: -18, right: 8, top: 8 }}>
-                  <CartesianGrid stroke={chart.grid} vertical={false} />
-                  <XAxis dataKey="label" {...chart.axis} minTickGap={16} />
-                  <YAxis {...chart.axis} allowDecimals={false} />
-                  <Tooltip {...chart.tooltip} formatter={numberTooltip} />
-                  <Legend wrapperStyle={{ fontSize: 12, color: chart.text }} iconType="plainline" />
-                  <Line isAnimationActive={false} type="monotone" name="Email" dataKey="emailConversions" stroke={chart.s1} strokeWidth={2} dot={false} activeDot={{ r: 4 }} />
-                  <Line isAnimationActive={false} type="monotone" name="LinkedIn" dataKey="linkedinConversions" stroke={chart.s2} strokeWidth={2} dot={false} activeDot={{ r: 4 }} />
-                  <Line isAnimationActive={false} type="monotone" name="Luma invites" dataKey="eventConversions" stroke={chart.s3} strokeWidth={2} dot={false} activeDot={{ r: 4 }} />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          ) : <ChartEmpty>No registrations carried a channel source code in this range. Source codes have been used consistently since October 2026.</ChartEmpty>}
-        </Panel>
-      </Section>
-
-      <Section title="Funnels by channel" sub="Where people drop out, per channel">
-        <div className="grid gap-4 lg:grid-cols-3 items-start">
-          <Panel title="Email" sub="Sent to registered" action={<Link to={emailLink} className="inline-flex items-center gap-1 text-[13px] text-accent font-medium hover:underline">Email analysis<ArrowRightIcon size={13} /></Link>}>
-            <Funnel color={chart.s1} stages={[
-              { label: "Sent", value: email.sent, prov: email.prov.sent },
-              { label: "Replied", value: email.replied, prov: email.prov.replied },
-              { label: "Positive replies", value: email.positive, prov: email.prov.positive },
-              { label: "Registered", value: email.conversions, prov: "live" },
-            ]} />
-          </Panel>
-          <Panel title="LinkedIn" sub="Request to registered">
-            <Funnel color={chart.s2} stages={[
-              { label: "Connection requests", value: linkedin.requests, prov: linkedin.prov.requests },
-              { label: "Accepted", value: linkedin.accepted, prov: linkedin.prov.accepted },
-              { label: "Replied", value: linkedin.replies, prov: linkedin.prov.replies },
-              { label: "Registered", value: linkedin.conversions, prov: "live" },
-            ]} />
-          </Panel>
-          <Panel title="Events" sub="Events held in this range">
-            <Funnel color={chart.s3} stages={[
-              { label: "Registered", value: events.registeredHeld, prov: "live" },
-              { label: "Approved", value: events.approvedHeld, prov: "live" },
-              { label: "Attended", value: events.attendance, prov: "live" },
-            ]} />
-          </Panel>
-        </div>
-      </Section>
-
-    </>
-  );
-}
-
-function pickRates(summary) {
-  return {
-    volume: summary.volume,
-    responses: summary.responses,
-    responseRate: summary.responseRate,
-    conversions: summary.conversions,
-    conversionRate: summary.conversionRate,
-  };
-}
-
 /* ---------------------------------------------------------------- */
 /* Email                                                             */
 /* ---------------------------------------------------------------- */
@@ -428,18 +221,15 @@ export function EmailAnalysis({ range: rangeProp, chart: chartProp }) {
   const series = timeSeries(range.from, range.to);
   const hasSends = now.sent > 0;
   const nonPositive = Math.max(0, now.replied - now.positive);
-  const neutral = Math.round(nonPositive * NEUTRAL_SHARE);
   const sentiment = [
     { label: "Positive", value: now.positive, prov: now.prov.positive },
-    { label: "Neutral", value: neutral, prov: "sample" },
-    { label: "Negative", value: nonPositive - neutral, prov: "sample" },
+    { label: "Other replies", value: nonPositive },
     { label: "Auto-reply", value: now.autoReplies, prov: now.prov.autoReplies },
   ];
-  const liveNote = range.from >= EMAIL_LIVE_FROM ? `Instantly, live from ${He.window}` : `Live Instantly data starts ${formatDay(EMAIL_LIVE_FROM, true)}; earlier days are sample`;
 
   return (
     <>
-      <Section title="Email performance" sub={`Instantly cold email and team email. ${liveNote}.`}>
+      <Section title="Email performance" sub="Instantly cold email and team email.">
         <MetricGrid cols={4}>
           <MetricCard icon={SendIcon} label="Emails sent" value={fmt(now.sent)} prov={now.prov.sent} {...countDelta(now.sent, prev.sent)} hint="all campaigns" />
           <MetricCard icon={MailCheckIcon} label="Delivered" value={fmt(now.delivered)} prov={now.prov.delivered} {...countDelta(now.delivered, prev.delivered)} hint={`${pct(now.deliveryRate)} of sent`} />
@@ -530,73 +320,6 @@ export function EmailAnalysis({ range: rangeProp, chart: chartProp }) {
 }
 
 /* ---------------------------------------------------------------- */
-/* LinkedIn                                                          */
-/* ---------------------------------------------------------------- */
-
-export function LinkedInAnalysis({ range: rangeProp, chart: chartProp }) {
-  const own = useDateRange();
-  const range = rangeProp ?? own.range;
-  const chart = chartProp ?? Ds();
-  const { current: now, previous: prev } = summarizeWithPrevious("linkedin", range.from, range.to);
-  const series = timeSeries(range.from, range.to);
-  const liveNote = range.from >= LINKEDIN_LIVE_FROM
-    ? "Live per-account totals for the last 30 days"
-    : `Live per-account data covers the last 30 days (from ${formatDay(LINKEDIN_LIVE_FROM)}); earlier days are sample`;
-
-  return (
-    <>
-      <Section title="LinkedIn performance" sub={`Connection requests and messages across all team accounts. ${liveNote}.`}>
-        <MetricGrid cols={5}>
-          <MetricCard icon={UserPlusIcon} label="Connection requests" value={fmt(now.requests)} prov={now.prov.requests} {...countDelta(now.requests, prev.requests)} hint="all accounts" />
-          <MetricCard icon={UserCheckIcon} label="Accepted connections" value={fmt(now.accepted)} prov={now.prov.accepted} {...countDelta(now.accepted, prev.accepted)} hint={`${pct(now.acceptanceRate)} acceptance`} />
-          <MetricCard icon={MessageSquareIcon} label="Messages sent" value={fmt(now.messages)} prov={now.prov.messages} {...countDelta(now.messages, prev.messages)} hint="after connecting" />
-          <MetricCard icon={ReplyIcon} label="Replies" value={fmt(now.replies)} prov={now.prov.replies} {...countDelta(now.replies, prev.replies)} hint={`${pct(now.replyRate)} of messages`} />
-          <MetricCard icon={TicketIcon} label="Conversions" value={fmt(now.conversions)} prov="live" {...countDelta(now.conversions, prev.conversions)} hint={`${pct(now.conversionRate, 2)} of requests`} />
-        </MetricGrid>
-      </Section>
-
-      <Section title="Trend and funnel" sub="Activity over time and where people drop out">
-        <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr] items-start">
-          <Panel title={`Requests, accepted, replies and conversions (${series.granularity === "day" ? "daily" : "weekly"})`} sub="Requests and accepted on the left axis, replies and registrations on the right" action={<ProvBadge prov={now.prov.requests} />}>
-            {now.requests > 0 ? (
-              <div className="h-72">
-                <ResponsiveContainer>
-                  <ComposedChart data={series.rows} margin={{ left: -6, right: -6, top: 8 }}>
-                    <CartesianGrid stroke={chart.grid} vertical={false} />
-                    <XAxis dataKey="label" {...chart.axis} minTickGap={16} />
-                    <YAxis yAxisId="volume" {...chart.axis} />
-                    <YAxis yAxisId="outcome" orientation="right" {...chart.axis} allowDecimals={false} />
-                    <Tooltip {...chart.tooltip} formatter={numberTooltip} />
-                    <Legend wrapperStyle={{ fontSize: 12, color: chart.text }} />
-                    <Bar yAxisId="volume" isAnimationActive={false} name="Requests" dataKey="linkedinRequests" fill={chart.s1} radius={[4, 4, 0, 0]} />
-                    <Line yAxisId="volume" isAnimationActive={false} type="monotone" name="Accepted" dataKey="linkedinAccepted" stroke={chart.other} strokeWidth={2} dot={false} />
-                    <Line yAxisId="outcome" isAnimationActive={false} type="monotone" name="Replies" dataKey="linkedinReplies" stroke={chart.s2} strokeWidth={2} dot={false} />
-                    <Line yAxisId="outcome" isAnimationActive={false} type="monotone" name="Conversions" dataKey="linkedinConversions" stroke={chart.s3} strokeWidth={2} dot={false} />
-                  </ComposedChart>
-                </ResponsiveContainer>
-              </div>
-            ) : <ChartEmpty />}
-          </Panel>
-          <Panel title="Funnel: request to registration" sub="Where people drop out">
-            <Funnel color={chart.s2} stages={[
-              { label: "Connection requests", value: now.requests, prov: now.prov.requests },
-              { label: "Accepted", value: now.accepted, prov: now.prov.accepted },
-              { label: "Messaged", value: now.messages, prov: now.prov.messages, note: "includes follow-ups to earlier connections" },
-              { label: "Replied", value: now.replies, prov: now.prov.replies },
-              { label: "Registered (from LinkedIn)", value: now.conversions, prov: "live", note: "Luma source codes lnkevnt, in, li" },
-            ]} />
-          </Panel>
-        </div>
-      </Section>
-
-      <Section title="Campaigns">
-        <CampaignTable channel="linkedin" />
-      </Section>
-    </>
-  );
-}
-
-/* ---------------------------------------------------------------- */
 /* Events                                                            */
 /* ---------------------------------------------------------------- */
 
@@ -646,7 +369,7 @@ export function EventAnalysis({ range: rangeProp, chart: chartProp, city: cityPr
       <Section title="Event performance" sub="Luma events: pages, invitations, registrations and who showed up">
         <MetricGrid cols={5}>
           <MetricCard icon={CalendarPlusIcon} label="Events created" value={fmt(now.created)} prov="estimate" {...countDelta(now.created, prev.created)} hint="dated by first registration" />
-          <MetricCard icon={SendIcon} label="Invitations sent" value={fmt(now.invitations)} prov="sample" {...countDelta(now.invitations, prev.invitations)} hint="Luma blasts" />
+          <MetricCard icon={SendIcon} label="Invitations sent" value={fmt(now.invitations)} {...countDelta(now.invitations, prev.invitations)} hint="Luma blasts" />
           <MetricCard icon={TicketIcon} label="Registrations" value={fmt(now.registrations)} prov="live" {...countDelta(now.registrations, prev.registrations)} hint="all sources, by sign-up date" />
           <MetricCard icon={CalendarCheckIcon} label="Attendance" value={fmt(now.attendance)} prov="live" {...countDelta(now.attendance, prev.attendance)} hint={now.showRate == null ? "no events held" : `${pct(now.showRate, 0)} show rate`} />
           <MetricCard icon={ActivityIcon} label="Engagement" value={pct(now.engagement, 0)} prov="live" {...rateDelta(now.engagement, prev.engagement)} hint="attended ÷ registered" />
@@ -744,17 +467,17 @@ export function EventAnalysis({ range: rangeProp, chart: chartProp, city: cityPr
       <Section title="Lead sources and campaigns">
         <div className="grid gap-4 lg:grid-cols-2 items-start">
           <Panel title="Lead source performance" sub="Registrations per 100 leads, all time. Not split by date or city.">
-            <SimpleTable head={["Source", "Leads", "Regs", "Per 100", ""]}>
+            {!LEAD_SOURCES.length ? <EmptyState icon={TicketIcon} title="No lead sources yet">Appears once leads and registrations are connected.</EmptyState> : <SimpleTable head={["Source", "Leads", "Regs", "Per 100", ""]}>
               {LEAD_SOURCES.map((s) => (
                 <tr key={s.source}>
                   <td className="py-2 pr-3 whitespace-nowrap">{s.source}</td>
                   <td className="pr-3 num">{s.leads ? s.leads.toLocaleString() : "n/a"}</td>
                   <td className="pr-3 num">{s.registrations}</td>
-                  <td className="pr-3 num font-medium">{s.leads ? (s.registrations / s.leads * 100).toFixed(1) : s.source === "Meta ads" ? "$13–19/reg" : "—"}</td>
+                  <td className="pr-3 num font-medium">{s.leads ? (s.registrations / s.leads * 100).toFixed(1) : "—"}</td>
                   <td><ProvBadge prov={s.prov} compact /></td>
                 </tr>
               ))}
-            </SimpleTable>
+            </SimpleTable>}
           </Panel>
           <CampaignTable channel="events" />
         </div>

@@ -22,7 +22,7 @@ const STATUSES = ["Working", "Idle", "Paused", "Not deployed"];
   Connectors that lead to a "Working" agent carry a slow flowing dash, so the eye finds
   live work without the whole chart moving. Hovering an agent traces its branch.
 */
-export function TeamOrgChart({ coordinator, specialists, pods, nodesById, liveJobCount }) {
+export function TeamOrgChart({ coordinator, specialists, pods, nodesById }) {
   const [pod, setPod] = React.useState("All");
   const [status, setStatus] = React.useState("All");
   const [hovered, setHovered] = React.useState(null);
@@ -76,7 +76,7 @@ export function TeamOrgChart({ coordinator, specialists, pods, nodesById, liveJo
           {/* Coordinator */}
           <div className="flex justify-center">
             <Link
-              to={`/agents/${coordinator.id}`}
+              to={`/agents/setup?agent=${coordinator.id}`}
               className="org-enter org-coordinator group relative flex items-center gap-4 rounded-[20px] border border-line/70 bg-panel px-5 py-4 w-[420px] max-w-full"
               style={{ "--d": `${order++ * 60}ms` }}
               onMouseEnter={() => setHovered(null)}
@@ -85,9 +85,9 @@ export function TeamOrgChart({ coordinator, specialists, pods, nodesById, liveJo
               <div className="min-w-0">
                 <div className="font-display font-semibold text-[17px] leading-tight">{coordinator.name}</div>
                 <div className="text-xs text-sub">Coordinator</div>
-                <p className="text-xs text-sub mt-1.5 line-clamp-2">{coordinator.description}</p>
+                <p className="text-xs text-sub mt-1.5 line-clamp-3">{coordinator.description}</p>
                 <div className="text-xs mt-1.5">
-                  <b className="num">{specialists.length}</b> specialists · <b className="num">{liveJobCount}</b> live jobs
+                  Manages <b className="num">{coordinator.children.length}</b> specialists: gives them access, checks their work, collects their errors and reports to you
                 </div>
               </div>
             </Link>
@@ -128,6 +128,7 @@ export function TeamOrgChart({ coordinator, specialists, pods, nodesById, liveJo
                       <span className="text-sub font-medium num">{col.agents.length}</span>
                     </span>
                   </div>
+                  {col.pod === "Assistants" && <p className="text-center text-[11px] text-sub mt-1">Answer people directly, not through the Orchestrator</p>}
                   <div className="flex flex-col items-stretch">
                     {col.agents.map((agent, j) => {
                       const d = (order + 3 + j * 1.5) * 60;
@@ -172,7 +173,7 @@ function SpecialistCard({ agent, nodesById, delay, dim, highlighted, onHover }) 
       <button
         type="button"
         className="w-full flex items-center gap-2 text-left rounded-xl -m-1 p-1"
-        onClick={() => navigate(`/agents/${encodeURIComponent(agent.id)}`)}
+        onClick={() => navigate(`/agents/setup?agent=${encodeURIComponent(agent.id)}`)}
         onFocus={() => onHover(agent.id)}
         onBlur={() => onHover(null)}
       >
@@ -195,7 +196,7 @@ function SpecialistCard({ agent, nodesById, delay, dim, highlighted, onHover }) 
                     c.kind === "job" ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-muted text-sub hover:text-ink",
                   )}
                   title={c.description}
-                  onClick={() => navigate(`/agents/${encodeURIComponent(c.id)}`)}
+                  onClick={() => navigate(`/agents/setup?agent=${encodeURIComponent(c.id)}`)}
                   onMouseEnter={() => onHover(c.id)}
                 >
                   <Icon size={11} className="shrink-0" aria-hidden="true" />

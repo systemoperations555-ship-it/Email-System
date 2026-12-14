@@ -1,24 +1,9 @@
 import React from "react";
 import { useSearchParams } from "react-router-dom";
 import clsx from "clsx";
-import {
-  AlarmClock as AlarmClockIcon,
-  CircleCheck as CircleCheckIcon,
-  Columns3 as Columns3Icon,
-  Copy as CopyIcon,
-  Inbox as InboxIcon,
-  Info as InfoIcon,
-  List as ListIcon,
-  LoaderCircle as LoaderCircleIcon,
-  Mail as MailIcon,
-  MessageSquare as MessageSquareIcon,
-  Pencil as PencilIcon,
-  RefreshCw as RefreshCwIcon,
-  TriangleAlert as TriangleAlertIcon,
-} from "lucide-react";
+import { AlarmClock as AlarmClockIcon, CircleCheck as CircleCheckIcon, Columns3 as Columns3Icon, Copy as CopyIcon, Inbox as InboxIcon, List as ListIcon, LoaderCircle as LoaderCircleIcon, Mail as MailIcon, MessageSquare as MessageSquareIcon, Pencil as PencilIcon, TriangleAlert as TriangleAlertIcon } from "lucide-react";
 import { Badge, Drawer, EmptyState, Field, FilterBar, KeyValues, PageHeader, Segmented, Select, StatStrip } from "../../components/ui.jsx";
-import { lc } from "../../data/seed.js";
-import { Eg, Hj, Iv, Pg, Vj, Xl, mt, pt, q0, qc } from "../../lib/core.js";
+import { Hj, Iv, Pg, Vj, pt, qc } from "../../lib/core.js";
 import { FollowUpsBoard, GROUPS, GroupBadge, ORDER, channelOf, fmt, setFollowUpStatus, sortByUrgency, statusColumns, statusLabel } from "./FollowUpsBoard.jsx";
 
 const VIEW_KEY = "fnf.followups.view";
@@ -187,9 +172,6 @@ function OutreachFollowUpsPage() {
   const [group, setGroup] = React.useState("All open");
   const [campaign, setCampaign] = React.useState("All");
   const [openId, setOpenId] = React.useState(null);
-  const [syncing, setSyncing] = React.useState(false);
-  const [syncNote, setSyncNote] = React.useState(null);
-  const [canSync, setCanSync] = React.useState(false);
 
   const setView = (v) => {
     setViewState(v);
@@ -207,9 +189,6 @@ function OutreachFollowUpsPage() {
     );
   };
 
-  React.useEffect(() => {
-    Eg(lc, "list_emails").then(setCanSync);
-  }, []);
   // Deep link ?open=<id> (from notifications) opens the drawer; keep ?view.
   React.useEffect(() => {
     const id = params.get("open");
@@ -247,69 +226,15 @@ function OutreachFollowUpsPage() {
     ? items.filter((f) => campaign === "All" || f.campaign === campaign).sort(sortByUrgency(now))
     : shown;
 
-  const sync = async () => {
-    setSyncing(true);
-    setSyncNote(null);
-    try {
-      const res = await Xl(lc, "list_emails", { email_type: "received", is_unread: true, limit: 50 });
-      const emails = Array.isArray(res) ? res : res?.items ?? res?.data ?? [];
-      let added = 0;
-      for (const m of emails) {
-        const id = "ins_" + String(m.id ?? "").replace(/[^A-Za-z0-9_-]/g, "");
-        if (!m.id || items.some((f) => f.id === id)) continue;
-        const from = String(m.from_address_email ?? m.lead ?? "");
-        const at = String(m.timestamp_email ?? m.timestamp_created ?? new Date().toISOString());
-        const text = String(m.body?.text ?? m.content_preview ?? m.subject ?? "").slice(0, 400);
-        await mt("followups", id, {
-          id,
-          lead: from.split("@")[0] || "Lead",
-          company: from.split("@")[1] ?? "",
-          email: from,
-          campaign: String(m.campaign_name ?? m.campaign_id ?? "Instantly"),
-          prevSubject: String(m.subject ?? ""),
-          prevSentAt: at,
-          lastInteraction: "Replied (unread in Instantly)",
-          lastInteractionAt: at,
-          nextAt: new Date(Date.now() + 7200000).toISOString(),
-          status: "needs_attention",
-          action: "Read and reply in Instantly",
-          reason: "New unread reply",
-          priority: "high",
-          source: "instantly",
-          ...(m.eaccount ? { mailbox: String(m.eaccount) } : {}),
-          thread: [{ from: "them", at, text }],
-        });
-        added++;
-      }
-      setSyncNote(added ? `Added ${added} new replies from Instantly.` : "No new unread replies in Instantly.");
-    } catch (err) {
-      setSyncNote(q0(err, "Instantly"));
-    }
-    setSyncing(false);
-  };
-
   const current = items.find((f) => f.id === openId) ?? null;
-  const prov = items.some((f) => f.source === "instantly") ? "live" : "sample";
 
   return (
     <React.Fragment>
       <PageHeader
         title="Follow-Ups"
         sub="Every lead that needs a next step, grouped by urgency. You also get a notification (bell, top right) when one is due, so you don't have to check this page."
-        actions={
-          <button className="btn" onClick={sync} disabled={!canSync || syncing} title={canSync ? "Pull unread replies from Instantly" : "Instantly is not connected here"}>
-            {syncing ? <LoaderCircleIcon size={14} className="animate-spin" /> : <RefreshCwIcon size={14} />}Sync from Instantly
-          </button>
-        }
       />
-      {syncNote && (
-        <div className="mb-4 flex items-start gap-2 rounded-xl bg-muted px-4 py-2.5 text-sm" role="status">
-          <InfoIcon size={15} className="mt-0.5 shrink-0 text-sub" />
-          {syncNote}
-        </div>
-      )}
       <StatStrip
-        prov={prov}
         items={ORDER.map((g) => ({
           label: g,
           value: counts[g] ?? 0,

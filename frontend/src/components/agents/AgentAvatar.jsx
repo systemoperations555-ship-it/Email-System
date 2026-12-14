@@ -1,61 +1,20 @@
 import clsx from "clsx";
-import {
-  BadgeCheck,
-  Bot,
-  BrainCircuit,
-  CalendarClock,
-  ClipboardList,
-  Database,
-  Eraser,
-  Gem,
-  Handshake,
-  HeartHandshake,
-  LifeBuoy,
-  MailCheck,
-  MessagesSquare,
-  Rocket,
-  ShieldCheck,
-  ShieldHalf,
-  Target,
-  TrendingUp,
-  Users,
-  Wallet,
-  Wand2,
-  Zap,
-} from "lucide-react";
+import { Bot, BrainCircuit, CalendarClock, ChartColumn, Inbox, MessagesSquare, Sparkles, Zap } from "lucide-react";
 
-/** One icon per specialist, chosen for what the agent does. */
+/** One icon per agent in the registry (backend/agents/registry.py), chosen for what it does. */
 const AGENT_ICONS = {
   orchestrator: BrainCircuit,
-  approval: BadgeCheck,
-  reply: MessagesSquare,
-  followup: CalendarClock,
-  list: Database,
-  hygiene: Eraser,
-  governor: ShieldHalf,
-  campaign: Wand2,
-  deliver: MailCheck,
-  forecaster: TrendingUp,
-  "sponsor-success": HeartHandshake,
-  "sponsor-sales": Handshake,
-  investor: Gem,
-  ads: Target,
-  support: LifeBuoy,
-  finance: Wallet,
-  teamops: Users,
-  reporting: ClipboardList,
-  guardian: ShieldCheck,
-  dealflow: Rocket,
+  inbox_manager: Inbox,
+  reply_agent: MessagesSquare,
+  followup_agent: CalendarClock,
+  campaign_analyzer: ChartColumn,
+  brain: Sparkles,
 };
 
-/** Each pod gets its own gradient so a team reads as a group at a glance. */
+/** Each group gets its own gradient so a team reads as a group at a glance. */
 export const POD_STYLES = {
-  Conversion: { from: "#0a84ff", to: "#5e5ce6", tint: "10 132 255" },
-  Data: { from: "#30d158", to: "#00a3a3", tint: "48 209 88" },
-  Outreach: { from: "#ff9f0a", to: "#ff375f", tint: "255 159 10" },
-  Insight: { from: "#bf5af2", to: "#5e5ce6", tint: "191 90 242" },
-  Revenue: { from: "#ffd60a", to: "#ff9f0a", tint: "255 196 10" },
-  Ops: { from: "#8e8e93", to: "#3a3a3c", tint: "142 142 147" },
+  Specialists: { from: "#0a84ff", to: "#5e5ce6", tint: "10 132 255" },
+  Assistants: { from: "#bf5af2", to: "#5e5ce6", tint: "191 90 242" },
 };
 const COORDINATOR_STYLE = { from: "#1d1d1f", to: "#48484a", tint: "29 29 31" };
 
@@ -74,7 +33,7 @@ export function agentIcon(agent) {
 
 export function agentGradient(agent) {
   if (agent.kind === "coordinator") return COORDINATOR_STYLE;
-  return POD_STYLES[agent.pod] ?? POD_STYLES.Ops;
+  return POD_STYLES[agent.pod] ?? POD_STYLES.Specialists;
 }
 
 const SIZES = {

@@ -1,8 +1,13 @@
 """Skill and prompt loading.
 
-Skills live in Git at agents/skills/<name>/SKILL.md (frontmatter `name` + `description`, then
-the body) and change only through reviewed pull requests. Each agent's skills are assigned in
-agents/registry.py.
+Built-in skills live in Git at agents/skills/<name>/SKILL.md (frontmatter `name` + `description`,
+then the body) and change only through reviewed pull requests. Each agent's built-in skills are
+assigned in agents/registry.py.
+
+Uploaded skills come from the admin UI (Agent Setup → Skills → Upload). They live in
+agents/uploaded_skills/<name>/SKILL.md, with the agent assignments in
+agents/uploaded_skills/assignments.json. They pass the same checks as built-in skills, can never
+replace a built-in skill, and are added after an agent's built-in skills.
 
 How a session gets its skills: the runner appends the assigned skills to the system prompt
 (`with_skills`). This is deterministic and needs no tool call. The SDK's native skill loading
@@ -12,7 +17,10 @@ could not be verified offline, so it waits for a live smoke test.
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import tempfile
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -21,6 +29,17 @@ AGENTS_DIR = Path(__file__).resolve().parent
 SKILLS_DIR = AGENTS_DIR / "skills"
 _FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.S)
 _NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+UPLOADED_DIR = AGENTS_DIR / "uploaded_skills"
+
+# Messages to leads may not contain links, dates or prices (the send hook rejects them), so a skill
+# must not teach the agent to write them.
+FORBIDDEN_IN_SKILLS = re.compile(
+    r"https?://|www\.|luma\.(com|co)|lu\.ma|\$\s?\d|\b\d{1,2}[/-]\d{1,2}\b|"
+    r"\b(january|february|march|april|june|july|august|september|october|november|december)\b",
+    re.I,
+)
+MAX_SKILL_BYTES = 20_000
+MAX_UPLOADED_PER_AGENT = 10
 
 
 @dataclass(frozen=True)
@@ -29,33 +48,44 @@ class Skill:
     description: str
     body: str
     path: str  # relative to backend/
+    uploaded: bool = False
 
 
 class SkillError(ValueError):
     pass
 
 
+def parse_skill(text: str) -> tuple[dict[str, str], str]:
+    """Split SKILL.md text into frontmatter fields and body. Raises SkillError if malformed."""
+    text = text.lstrip("\ufeff").replace("\r\n", "\n")
+    m = _FRONTMATTER.match(text)
+    if not m:
+        raise SkillError("SKILL.md must start with a --- frontmatter --- block holding name and description")
+    meta: dict[str, str] = {}
+    for line in m.group(1).splitlines():
+        key, sep, value = line.partition(":")
+        if sep:
+            meta[key.strip()] = value.strip().strip('"').strip("'")
+    return meta, m.group(2).strip()
+
+
 @cache
 def load_skill(name: str) -> Skill:
+    """A built-in skill from agents/skills/."""
     if not _NAME.match(name):
         raise SkillError(f"invalid skill name: {name!r}")
     path = SKILLS_DIR / name / "SKILL.md"
     if not path.is_file():
         raise SkillError(f"skill not found: {name}")
-    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
-    m = _FRONTMATTER.match(text)
-    if not m:
-        raise SkillError(f"{name}: SKILL.md must start with --- frontmatter ---")
-    meta: dict[str, str] = {}
-    for line in m.group(1).splitlines():
-        key, sep, value = line.partition(":")
-        if sep:
-            meta[key.strip()] = value.strip()
+    try:
+        meta, body = parse_skill(path.read_text(encoding="utf-8"))
+    except SkillError as exc:
+        raise SkillError(f"{name}: {exc}") from exc
     if meta.get("name") != name:
         raise SkillError(f"{name}: frontmatter name must equal the folder name")
     if not meta.get("description"):
         raise SkillError(f"{name}: frontmatter needs a description")
-    return Skill(name, meta["description"], m.group(2).strip(), f"agents/skills/{name}/SKILL.md")
+    return Skill(name, meta["description"], body, f"agents/skills/{name}/SKILL.md")
 
 
 @cache
@@ -67,15 +97,173 @@ def available_skills() -> list[str]:
     return sorted(p.parent.name for p in SKILLS_DIR.glob("*/SKILL.md"))
 
 
-def with_skills(system_prompt: str, skill_names: tuple[str, ...]) -> str:
-    """Append skills to a system prompt as tagged blocks."""
+# ---------------------------------------------------------------- behavior overrides
+
+BEHAVIOR_DIR = AGENTS_DIR / "behavior"
+MAX_BEHAVIOR_CHARS = 30_000
+
+
+def behavior_override(key: str) -> str | None:
+    """The behavior text saved from the admin UI for an agent, if any."""
+    if not _NAME.match(key.replace("_", "-")):
+        return None
+    path = BEHAVIOR_DIR / f"{key}.md"
+    if not path.is_file():
+        return None
+    text = path.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+    return text or None
+
+
+def save_behavior(key: str, text: str) -> None:
+    text = text.replace("\r\n", "\n").strip()
+    if not text:
+        raise SkillError("The behavior can't be empty. Use Reset to go back to the default.")
+    if len(text) > MAX_BEHAVIOR_CHARS:
+        raise SkillError(f"The behavior is too long. Keep it under {MAX_BEHAVIOR_CHARS // 1000}k characters.")
+    _write_atomic(BEHAVIOR_DIR / f"{key}.md", text + "\n")
+
+
+def reset_behavior(key: str) -> None:
+    (BEHAVIOR_DIR / f"{key}.md").unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------- uploaded skills
+
+
+def validate_skill_text(text: str) -> Skill:
+    """Check an uploaded SKILL.md. Returns the skill, or raises SkillError with a message for the user."""
+    if len(text.encode("utf-8")) > MAX_SKILL_BYTES:
+        raise SkillError(f"The file is too large. Keep a skill under {MAX_SKILL_BYTES // 1000} KB.")
+    meta, body = parse_skill(text)
+    name = meta.get("name", "")
+    if not _NAME.match(name) or len(name) > 64:
+        raise SkillError("The name in the frontmatter must be lowercase words joined by hyphens, like my-skill.")
+    if not meta.get("description"):
+        raise SkillError("Add a description line to the frontmatter: what the skill is for and when to use it.")
+    if len(body) < 20:
+        raise SkillError("The skill has no instructions. Write them below the frontmatter.")
+    if (SKILLS_DIR / name / "SKILL.md").is_file():
+        raise SkillError(f"{name} is a built-in skill. Pick another name; built-in skills change through code review.")
+    hit = FORBIDDEN_IN_SKILLS.search(body)
+    if hit:
+        raise SkillError(
+            f"Skills can't contain links, dates or prices (found \"{hit.group(0)}\"). "
+            "Messages to leads are blocked if they include them, so use placeholders such as {{EVENT_LINK}}."
+        )
+    return Skill(name, meta["description"], body, f"agents/uploaded_skills/{name}/SKILL.md", uploaded=True)
+
+
+def load_uploaded_skill(name: str) -> Skill:
+    if not _NAME.match(name):
+        raise SkillError(f"invalid skill name: {name!r}")
+    path = UPLOADED_DIR / name / "SKILL.md"
+    if not path.is_file():
+        raise SkillError(f"skill not found: {name}")
+    meta, body = parse_skill(path.read_text(encoding="utf-8"))
+    return Skill(name, meta.get("description", ""), body, f"agents/uploaded_skills/{name}/SKILL.md", uploaded=True)
+
+
+def resolve_skill(name: str) -> Skill:
+    """A built-in skill if one has this name, else an uploaded one."""
+    if (SKILLS_DIR / name / "SKILL.md").is_file():
+        return load_skill(name)
+    return load_uploaded_skill(name)
+
+
+def _assignments_path() -> Path:
+    return UPLOADED_DIR / "assignments.json"
+
+
+def uploaded_assignments() -> dict[str, list[str]]:
+    """Agent key -> uploaded skill names, in upload order. Missing files are skipped."""
+    path = _assignments_path()
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out: dict[str, list[str]] = {}
+    for agent, names in raw.items() if isinstance(raw, dict) else []:
+        if isinstance(names, list):
+            out[agent] = [n for n in names if isinstance(n, str) and _NAME.match(n) and (UPLOADED_DIR / n / "SKILL.md").is_file()]
+    return out
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _save_assignments(data: dict[str, list[str]]) -> None:
+    clean = {k: v for k, v in sorted(data.items()) if v}
+    _write_atomic(_assignments_path(), json.dumps(clean, indent=2) + "\n")
+
+
+def add_uploaded_skill(agent: str, text: str, builtin: tuple[str, ...]) -> Skill:
+    """Validate, save and assign an uploaded skill to one agent. Re-uploading a name replaces its text."""
+    skill = validate_skill_text(text)
+    data = uploaded_assignments()
+    names = data.get(agent, [])
+    if skill.name in builtin:
+        raise SkillError(f"{agent} already has the built-in skill {skill.name}.")
+    if skill.name not in names and len(names) >= MAX_UPLOADED_PER_AGENT:
+        raise SkillError(f"An agent can have at most {MAX_UPLOADED_PER_AGENT} uploaded skills. Remove one first.")
+    meta_desc = skill.description.replace("\n", " ")
+    _write_atomic(UPLOADED_DIR / skill.name / "SKILL.md", f"---\nname: {skill.name}\ndescription: {meta_desc}\n---\n\n{skill.body}\n")
+    if skill.name not in names:
+        data[agent] = [*names, skill.name]
+        _save_assignments(data)
+    return skill
+
+
+def remove_uploaded_skill(agent: str, name: str) -> None:
+    """Unassign an uploaded skill; delete its file once no agent uses it."""
+    data = uploaded_assignments()
+    names = data.get(agent, [])
+    if name not in names:
+        raise SkillError(f"{name} is not an uploaded skill of this agent.")
+    data[agent] = [n for n in names if n != name]
+    _save_assignments(data)
+    if not any(name in v for v in data.values()):
+        folder = UPLOADED_DIR / name
+        (folder / "SKILL.md").unlink(missing_ok=True)
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
+
+
+NO_TOOLS_NOTE = (
+    "You have no tools in this session. Where a skill tells you to call a tool (for example "
+    "lookup_event_facts, get_alternate_event or query_metric), use only the context you were given "
+    "instead. If a fact or number is not in that context, leave it out or say it is missing; never guess it."
+)
+
+
+def with_skills(system_prompt: str, skill_names: tuple[str, ...], has_tools: bool = True) -> str:
+    """Append skills (built-in or uploaded) to a system prompt as tagged blocks.
+
+    `has_tools=False` (the assistant roles) adds a note so tool instructions inside shared skills
+    become "use the given context" instead of calls the model cannot make.
+    """
     if not skill_names:
         return system_prompt
     blocks = []
     for name in skill_names:
-        s = load_skill(name)
+        s = resolve_skill(name)
         blocks.append(f'<skill name="{s.name}">\n{s.body}\n</skill>')
     return (
         f"{system_prompt}\n\nYour skills follow. Apply the ones that fit this message. "
-        "Where a skill and the rules above disagree, the rules above win.\n\n" + "\n\n".join(blocks)
+        "Where a skill and the rules above disagree, the rules above win."
+        + ("" if has_tools else f" {NO_TOOLS_NOTE}")
+        + "\n\n"
+        + "\n\n".join(blocks)
     )

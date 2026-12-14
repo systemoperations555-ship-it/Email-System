@@ -11,15 +11,12 @@
   Stored in this browser until the backend Event Map API (M5) exists.
 */
 import React from "react";
-import { _v, cP, si } from "../data/seed.js";
+import { _v, si } from "../data/seed.js";
 
 const STORE_KEY = "fnf.eventMap.v1";
 const CHANGE_EVENT = "fnf:eventmap";
 export const LINK_CUTOFF_HOURS = 24;
 export const PLACEHOLDER = "[EVENT LINK]";
-
-/* "Now" for the sample data is the app's snapshot date, so dates line up with the rest of the app. */
-export const SNAPSHOT = new Date(`${cP} 09:00`);
 
 export const EMAIL_CAMPAIGNS = _v.filter((c) => ["Instantly", "Team email"].includes(c.channel));
 
@@ -65,10 +62,10 @@ function save(map) {
 
 export const isConfirmed = (row) => !!row && row.confirmedVersion === row.version;
 
-/** Hours from the snapshot until the event starts (negative once it has started). */
+/** Hours from now until the event starts (negative once it has started). */
 export function hoursUntil(event) {
   if (!event?.date) return null;
-  return (new Date(`${event.date}T18:00:00`).getTime() - SNAPSHOT.getTime()) / 3600000;
+  return (new Date(`${event.date}T18:00:00`).getTime() - Date.now()) / 3600000;
 }
 
 /** Why a campaign can or cannot give a link right now. */

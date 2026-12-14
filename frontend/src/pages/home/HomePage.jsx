@@ -5,25 +5,16 @@
 */
 import React from "react";
 import { Link, useNavigate } from "react-router-dom";
-import {
-  Activity as ActivityIcon, ArrowRight as ArrowRightIcon, CalendarCheck as CalendarCheckIcon, ChartColumn as ChartColumnIcon,
-  CalendarDays as CalendarDaysIcon, Check as CheckIcon, ChevronRight as ChevronRightIcon, Clock as ClockIcon, Inbox as InboxIcon,
-  LayoutList as LayoutListIcon, Mail as MailIcon, MailWarning as MailWarningIcon, MessageSquareReply as ReplyIcon,
-  Plus as PlusIcon, Send as SendIcon, Sparkles as SparklesIcon, ThumbsUp as ThumbsUpIcon, TicketCheck as TicketCheckIcon,
-  Users as UsersIcon, Zap as ZapIcon,
-} from "lucide-react";
-import { Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import {
-  AlertStrip, Badge, DataTable, Drawer, EmptyState, MetricCard, MetricGrid, PageHeader, Panel, ProgressBar, ProvBadge, ScoreRing,
-  Section, Segmented, Select, toTen,
-} from "../../components/ui.jsx";
-import { He, _v, cP, wa, xn } from "../../data/seed.js";
-import { Ds, Jx, ML, Pg, Xi, b0, fn, js, yr } from "../../lib/core.js";
+import { ArrowRight as ArrowRightIcon, CalendarCheck as CalendarCheckIcon, ChartColumn as ChartColumnIcon, CalendarDays as CalendarDaysIcon, Check as CheckIcon, Clock as ClockIcon, Inbox as InboxIcon, LayoutList as LayoutListIcon, Mail as MailIcon, MailWarning as MailWarningIcon, MessageSquareReply as ReplyIcon, Plus as PlusIcon, Send as SendIcon, Sparkles as SparklesIcon, ThumbsUp as ThumbsUpIcon, TicketCheck as TicketCheckIcon, Plug as PlugIcon, Users as UsersIcon, Zap as ZapIcon } from "lucide-react";
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { AlertStrip, Badge, DataTable, EmptyState, MetricCard, MetricGrid, PageHeader, Panel, ProgressBar, Section, Segmented, Select } from "../../components/ui.jsx";
+import { He, _v, wa } from "../../data/seed.js";
+import { Ds, Jx, ML, Pg, Tn, Xi, b0, fn, js, yr } from "../../lib/core.js";
 import { AnalysisToolbar, EmailAnalysis, EventAnalysis, useParamUpdater } from "../analytics/ChannelViews.jsx";
 import { CONVERSATIONS } from "../outreach/OutreachInboxPage.jsx";
 
-/* Agents that work on email. Their actions are the only ones shown in this app. */
-export const EMAIL_AGENTS = new Set(["reply", "followup", "campaign", "deliver", "guardian", "reporting"]);
+/* Every agent in the registry works on email, so all their actions are shown. */
+export const EMAIL_AGENTS = new Set(Object.keys(Tn));
 
 /* A reply draft is waiting for a person when the lead answered and we have not replied yet. */
 export const awaitingApproval = (c) => !c.archived && !c.noReply && !c.weReplied && c.draft && !c.draft.startsWith("(");
@@ -62,27 +53,7 @@ function totals(rows) {
   }), { leads: 0, sent: 0, replies: 0, positive: 0, bounces: 0, registrations: 0, active: 0, count: 0 });
 }
 
-/* Sends and replies per day (sample series for the last three weeks). */
-const SEND_SERIES = Array.from({ length: 21 }, (_, i) => {
-  const d = new Date("2026-11-06");
-  d.setDate(d.getDate() + i);
-  const base = [520, 610, 680, 640, 720, 300, 120, 700, 760, 810, 790, 830, 340, 140, 820, 880, 860, 900, 910, 380, 150][i];
-  return { day: d.toLocaleDateString("en-US", { month: "short", day: "numeric" }), Sent: base, Replies: Math.round(base * 0.02), Interested: Math.round(base * 0.008) };
-});
-
-/* Email health: explainable weighted composite (0–100, shown out of 10). */
-const bounceRate = He.bounces / He.sent;
-const replyRate = He.replies / He.contacted;
-const HEALTH_PARTS = [
-  { label: "Deliverability", score: bounceRate < 0.02 ? 84 : 60, weight: 0.3, prov: "live", note: `${pct(He.bounces, He.sent)} bounce rate (keep under 2%)` },
-  { label: "Reply rate", score: Math.min(100, Math.round(replyRate / 0.03 * 100)), weight: 0.25, prov: "live", note: `${pct(He.replies, He.contacted)} human replies (target 3%)` },
-  { label: "Positive replies", score: Math.min(100, Math.round(He.interested / He.replies * 100)), weight: 0.2, prov: "live", note: `${He.interested} interested of ${He.replies} replies` },
-  { label: "Reply speed", score: 72, weight: 0.1, prov: "sample", note: "Most replies answered within 2 hours" },
-  { label: "Follow-up discipline", score: 58, weight: 0.15, prov: "sample", note: "Overdue email follow-ups" },
-];
-const HEALTH_SCORE = Math.round(HEALTH_PARTS.reduce((s, p) => s + p.score * p.weight, 0));
-const healthStatus = (s) => (s >= 75 ? { label: "Healthy", tone: "good" } : s >= 55 ? { label: "Needs attention", tone: "warn" } : { label: "At risk", tone: "bad" });
-const TONE_TEXT = { bad: "text-danger", warn: "text-warning", good: "text-success" };
+const bounceRate = He.sent ? He.bounces / He.sent : 0;
 
 /** Leads → sent → replies → positive → registrations, as proportional bars. */
 function FunnelPanel({ title, sub, t }) {
@@ -112,7 +83,6 @@ function HomePage() {
   const chart = Ds();
   const navigate = useNavigate();
   const { open: openEntity } = Xi();
-  const [whyOpen, setWhyOpen] = React.useState(false);
   const drafts = fn("campaigns");
   const [source, setSource] = React.useState("All");
   const [status, setStatus] = React.useState("All");
@@ -140,7 +110,6 @@ function HomePage() {
   const active = EMAIL_CAMPAIGNS.filter((c) => c.status === "Active");
   const highBounce = EMAIL_CAMPAIGNS.filter((c) => c.sent && c.bounces / c.sent > 0.02);
   const emailActions = wa.filter((a) => EMAIL_AGENTS.has(a.agent));
-  const health = healthStatus(HEALTH_SCORE);
   const tableRows = EMAIL_CAMPAIGNS.filter((c) => (source === "All" || sourceOf(c) === source) && (status === "All" || c.status === status));
   const draftRows = [...drafts.docs].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
   const byCampaign = instantly.filter((c) => c.sent > 0).map((c) => ({
@@ -157,7 +126,6 @@ function HomePage() {
     { key: "positive", label: "Positive", align: "right", sort: (c) => c.positive ?? 0, render: (c) => fmt(c.positive) },
     { key: "bounce", label: "Bounce rate", align: "right", sort: (c) => (c.sent ? c.bounces / c.sent : -1), render: (c) => (c.sent ? <span className={c.bounces / c.sent > 0.02 ? "text-danger font-medium" : ""}>{pct(c.bounces, c.sent)}</span> : "—") },
     { key: "regs", label: "Registrations", align: "right", sort: (c) => c.registrations ?? 0, render: (c) => <span className="font-semibold">{fmt(c.registrations)}</span> },
-    { key: "prov", label: "", render: (c) => <ProvBadge prov={c.prov} compact /> },
   ];
 
   const draftCols = [
@@ -173,7 +141,7 @@ function HomePage() {
     <React.Fragment>
       <PageHeader
         title="Overview"
-        sub={`Where cold email stands right now: metrics, campaigns, drafts and what needs you. Snapshot ${cP}.`}
+        sub="Where cold email stands right now: metrics, campaigns, drafts and what needs you."
         actions={<>
           <Link to="/reports" className="btn">Morning brief</Link>
           <button type="button" className="btn-primary" onClick={createCampaign} disabled={creating}><PlusIcon size={15} />{creating ? "Creating…" : "Create a campaign"}</button>
@@ -204,54 +172,36 @@ function HomePage() {
       {view === "overview" && <>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-3">{viewSwitch}</div>
 
+        {!EMAIL_CAMPAIGNS.length && (
+          <Panel className="mb-6">
+            <EmptyState icon={PlugIcon} title="No email data yet" action={<Link to="/settings/integrations" className="btn"><PlugIcon size={15} />Open Integrations</Link>}>
+              Connect Instantly to see campaigns, sends and replies here. Until then every number on this page is zero.
+            </EmptyState>
+          </Panel>
+        )}
+
         <Section
           title="Key metrics"
-          sub={`Instantly cold email · ${He.window}`}
+          sub="Instantly cold email"
           action={<Link to="/analytics" className="text-[13px] text-accent font-medium inline-flex items-center gap-1">Full analytics <ArrowRightIcon size={14} /></Link>}
         >
           <MetricGrid cols={5}>
-            <MetricCard
-              icon={ActivityIcon}
-              label="Email health"
-              value={`${toTen(HEALTH_SCORE).toFixed(1)} / 10`}
-              tone={health.tone}
-              hint={health.label}
-              onClick={() => setWhyOpen(true)}
-              footer={<span className="text-[12px] font-medium text-accent inline-flex items-center gap-0.5">Why? <ChevronRightIcon size={13} /></span>}
-            />
-            <MetricCard icon={SendIcon} label="Emails sent" value={fmt(He.sent)} prov="live" hint={`${fmt(He.contacted)} people contacted`} />
-            <MetricCard icon={ReplyIcon} label="Reply rate" value={pct(He.replies, He.contacted)} prov="live" hint={`${He.replies} human · ${He.autoReplies} auto-replies excluded`} to="/outreach/inbox" />
-            <MetricCard icon={ThumbsUpIcon} label="Interested" value={fmt(He.interested)} prov="live" tone="good" hint={`${pct(He.interested, He.replies, 0)} of human replies`} to="/outreach/inbox" />
-            <MetricCard icon={MailWarningIcon} label="Bounce rate" value={pct(He.bounces, He.sent)} prov="live" tone={bounceRate > 0.02 ? "bad" : "good"} hint={`${fmt(He.bounces)} bounced · keep under 2%`} to="/outreach/sequences?tab=deliverability" />
-            <MetricCard icon={CalendarCheckIcon} label="Meetings booked" value={fmt(He.meetings)} prov="live" hint="From interested replies" />
-            <MetricCard icon={TicketCheckIcon} label="Registrations" value={fmt(tI.registrations + tM.registrations)} prov="sample" hint={`${fmt(tI.registrations)} Instantly · ${fmt(tM.registrations)} manual`} to="/analytics?view=events" />
+            <MetricCard icon={SendIcon} label="Emails sent" value={fmt(He.sent)} hint={`${fmt(He.contacted)} people contacted`} />
+            <MetricCard icon={ReplyIcon} label="Reply rate" value={pct(He.replies, He.contacted)} hint={`${He.replies} human · ${He.autoReplies} auto-replies excluded`} to="/outreach/inbox" />
+            <MetricCard icon={ThumbsUpIcon} label="Interested" value={fmt(He.interested)} hint={`${pct(He.interested, He.replies, 0)} of human replies`} to="/outreach/inbox" />
+            <MetricCard icon={MailWarningIcon} label="Bounce rate" value={pct(He.bounces, He.sent)} tone={bounceRate > 0.02 ? "bad" : undefined} hint={`${fmt(He.bounces)} bounced · keep under 2%`} to="/outreach/sequences?tab=deliverability" />
+            <MetricCard icon={CalendarCheckIcon} label="Meetings booked" value={fmt(He.meetings)} hint="From interested replies" />
+            <MetricCard icon={TicketCheckIcon} label="Registrations" value={fmt(tI.registrations + tM.registrations)} hint={`${fmt(tI.registrations)} Instantly · ${fmt(tM.registrations)} manual`} to="/analytics?view=events" />
             <MetricCard icon={UsersIcon} label="Leads in campaigns" value={fmt(tI.leads)} hint={`${tI.count} Instantly campaigns`} />
             <MetricCard icon={ZapIcon} label="Active campaigns" value={active.length} hint={`${EMAIL_CAMPAIGNS.filter((c) => c.status === "Scheduled").length} scheduled`} />
-            <MetricCard icon={ClockIcon} label="Follow-ups due" value={followUpsDue} prov={followUps.mode === "db" ? "live" : "sample"} tone={followUpsDue ? "warn" : undefined} hint="Overdue or due within 24 h" to="/outreach/follow-ups" />
+            <MetricCard icon={ClockIcon} label="Follow-ups due" value={followUpsDue} tone={followUpsDue ? "warn" : undefined} hint="Overdue or due within 24 h" to="/outreach/follow-ups" />
           </MetricGrid>
         </Section>
 
         <Section title="Activity" sub="Sends, replies and how each campaign is doing" action={<Link to="/outreach/sequences?tab=deliverability" className="btn">Deliverability</Link>}>
           <div className="grid gap-4">
-            <Panel title="Sends and replies per day" sub="Last three weeks" action={<ProvBadge prov="sample" />}>
-              <div className="h-56">
-                <ResponsiveContainer>
-                  <AreaChart data={SEND_SERIES} margin={{ left: -12, right: 8, top: 8 }}>
-                    <CartesianGrid stroke={chart.grid} vertical={false} />
-                    <XAxis dataKey="day" {...chart.axis} interval={3} />
-                    <YAxis yAxisId="sent" {...chart.axis} />
-                    <YAxis yAxisId="replies" orientation="right" {...chart.axis} />
-                    <Tooltip {...chart.tooltip} />
-                    <Legend wrapperStyle={{ fontSize: 12 }} iconType="square" />
-                    <Area isAnimationActive={false} yAxisId="sent" type="monotone" dataKey="Sent" stroke={chart.s1} fill={chart.s1} fillOpacity={0.22} strokeWidth={2} />
-                    <Area isAnimationActive={false} yAxisId="replies" type="monotone" dataKey="Replies" stroke={chart.s2} fill={chart.s2} fillOpacity={0.22} strokeWidth={2} />
-                    <Area isAnimationActive={false} yAxisId="replies" type="monotone" dataKey="Interested" stroke={chart.s3} fill={chart.s3} fillOpacity={0.22} strokeWidth={2} />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
-            </Panel>
             <div className="grid gap-4 lg:grid-cols-[1.5fr_1fr]">
-              <Panel title="Reply and bounce rate by campaign" sub="Instantly campaigns that have sent" action={<ProvBadge prov="sample" />}>
+              <Panel title="Reply and bounce rate by campaign" sub="Instantly campaigns that have sent">
                 {byCampaign.length ? <div className="h-72">
                   <ResponsiveContainer>
                     <BarChart data={byCampaign} margin={{ left: -8, right: 8, top: 8 }}>
@@ -294,6 +244,7 @@ function HomePage() {
               )}
             </Panel>
             <Panel title="Latest replies" sub="Newest first, classified by intent" action={<Link to="/outreach/inbox" className="text-[12px] text-accent font-medium inline-flex items-center gap-1">Open inbox <ArrowRightIcon size={12} /></Link>} flush>
+              {!CONVERSATIONS.some((c) => !c.archived && !c.noReply) && <EmptyState icon={InboxIcon} title="No replies yet">Replies appear here once Instantly is connected.</EmptyState>}
               <ul className="divide-y divide-line">
                 {CONVERSATIONS.filter((c) => !c.archived && !c.noReply).slice(0, 6).map((c) => (
                   <li key={c.id}>
@@ -317,7 +268,7 @@ function HomePage() {
         <Section title="Manual email" sub="Warm emails the team sends by hand, mostly to past registrants.">
           {manual.length ? <>
             <MetricGrid cols={5}>
-              <MetricCard icon={SendIcon} label="Sent" value={fmt(tM.sent)} prov="live" hint={`${fmt(tM.leads)} people on the lists`} />
+              <MetricCard icon={SendIcon} label="Sent" value={fmt(tM.sent)} hint={`${fmt(tM.leads)} people on the lists`} />
               <MetricCard icon={ReplyIcon} label="Replies" value={fmt(tM.replies)} hint={`${pct(tM.replies, tM.sent)} reply rate`} />
               <MetricCard icon={ThumbsUpIcon} label="Positive replies" value={fmt(tM.positive)} hint={`${pct(tM.positive, tM.replies, 0)} of replies`} />
               <MetricCard icon={MailWarningIcon} label="Bounce rate" value={pct(tM.bounces, tM.sent)} tone={tM.sent && tM.bounces / tM.sent > 0.02 ? "bad" : "good"} hint={`${fmt(tM.bounces)} bounces`} />
@@ -390,7 +341,7 @@ function HomePage() {
                     <span className="h-8 w-8 rounded-[9px] bg-accent/10 text-accent flex items-center justify-center shrink-0"><SparklesIcon size={15} /></span>
                     <div className="min-w-0 flex-1">
                       <div className="text-[14px] font-medium text-ink">{a.action}</div>
-                      <div className="text-[12px] text-sub mt-0.5 line-clamp-2" title={a.rationale}>{xn.find((x) => x.id === a.agent)?.name} · {a.at} · {a.rationale}</div>
+                      <div className="text-[12px] text-sub mt-0.5 line-clamp-2" title={a.rationale}>{Tn[a.agent]?.name} · {a.at} · {a.rationale}</div>
                     </div>
                     <Badge tone={yr(a.state)}>{a.state}</Badge>
                   </li>
@@ -403,28 +354,6 @@ function HomePage() {
         </Section>
       </>}
 
-      <Drawer open={whyOpen} onClose={() => setWhyOpen(false)} title="Email health" sub="Explainable composite score" width={480}>
-        <div className="flex items-center gap-4">
-          <ScoreRing score={toTen(HEALTH_SCORE)} size={76} label="Email health" />
-          <div className="min-w-0">
-            <div className={`text-[15px] font-semibold ${TONE_TEXT[health.tone]}`}>{health.label}</div>
-            <p className="text-[13px] text-sub mt-1">Deliverability is healthy. Reply rate and overdue follow-ups are dragging the score.</p>
-          </div>
-        </div>
-        <h3 className="text-[13px] font-semibold text-sub mt-6 mb-1">How the score is built</h3>
-        <ul className="divide-y divide-line">
-          {HEALTH_PARTS.map((p) => (
-            <li className="py-3" key={p.label}>
-              <div className="flex items-center justify-between gap-3 text-[14px]">
-                <span className="text-ink">{p.label} <span className="text-sub text-[12px]">weight {Math.round(p.weight * 100)}%</span></span>
-                <span className="flex items-center gap-1.5 num font-semibold">{toTen(p.score).toFixed(1)}<span className="text-sub font-normal text-[12px]">/10</span><ProvBadge prov={p.prov} compact /></span>
-              </div>
-              <div className="mt-2"><ProgressBar value={p.score} max={100} /></div>
-              <div className="text-[12px] text-sub mt-1">{p.note}</div>
-            </li>
-          ))}
-        </ul>
-      </Drawer>
     </React.Fragment>
   );
 }

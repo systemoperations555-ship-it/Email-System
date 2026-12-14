@@ -1,26 +1,10 @@
 /*
-  Channel analytics data for the Analytics page.
-
-  A deterministic daily time series per outreach channel, ending at the app's
-  snapshot date (26 Nov 2026). Where real data exists the series is scaled so
-  that it adds up to it exactly:
-
-  - Email: Instantly totals `He` for 1 Oct – 26 Nov (sent, contacted, replies,
-    auto-replies, bounces, interested, meetings). Earlier days are sample data.
-    Opens are always an estimate: open tracking is off on cold email.
-  - LinkedIn: the per-account 30-day totals `uo` for the last 30 days. Earlier
-    days are sample data.
-  - Events: Luma registrations per event per day (`an[].daily`) are real, and
-    so are approved and checked-in counts. Registrations are attributed to a
-    channel from the event's Luma source codes (same rules as the rest of the
-    app). Invitations (Luma blasts) are sample data; "events created" uses the
-    first registration date as the created date, so it is an estimate.
-
-  Everything is generated with a seeded random generator, so numbers are the
-  same on every load.
+  Channel analytics for the Analytics page: a daily series per outreach channel.
+  There is no data until real sources are connected, so every series is empty (zero).
+  The aggregation helpers below stay so the page works unchanged once data arrives.
 */
-import { an, uo } from "../../lib/core.js";
-import { Cv, He } from "../../data/seed.js";
+import { an } from "../../lib/core.js";
+import { Cv } from "../../data/seed.js";
 
 /* ---------------------------------------------------------------- */
 /* Dates (UTC day strings, YYYY-MM-DD)                               */
@@ -47,23 +31,9 @@ export const DATA_START = addDays(SNAPSHOT, -(HISTORY_DAYS - 1));
 /** We generate twice the history so the 6-month view has a previous period to compare with. */
 const SERIES_START = addDays(SNAPSHOT, -(HISTORY_DAYS * 2 - 1));
 
-export const EMAIL_LIVE_FROM = "2026-10-01";
-export const LINKEDIN_LIVE_FROM = addDays(SNAPSHOT, -29);
-
 /* ---------------------------------------------------------------- */
-/* Seeded random numbers and exact integer allocation                */
+/* Exact integer allocation                */
 /* ---------------------------------------------------------------- */
-
-function seededRandom(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 /** Split an integer total across weights so the parts are integers that add up exactly (largest remainder). */
 function allocate(total, weights) {
@@ -77,15 +47,6 @@ function allocate(total, weights) {
   return parts;
 }
 
-/** Round a fractional expectation up or down at random, so small rates still show up. */
-const draw = (expected, rand) => Math.max(0, Math.floor(expected + rand()));
-
-/** Weekday shape: outreach runs Monday to Friday, a trickle at weekends. */
-function weekdayFactor(day) {
-  const dow = new Date(toTime(day)).getUTCDay();
-  return dow === 6 ? 0.25 : dow === 0 ? 0.15 : 1;
-}
-
 /* ---------------------------------------------------------------- */
 /* Luma source codes → channel (same rules as the rest of the app)   */
 /* ---------------------------------------------------------------- */
@@ -93,10 +54,8 @@ function weekdayFactor(day) {
 export function channelOfSourceCode(code) {
   const c = code.trim().toLowerCase();
   if (c === "is") return "Instantly";
-  if (c === "lnkevnt" || c === "in" || c === "li") return "LinkedIn";
   if (c === "em") return "Team email";
   if (c === "lm") return "Luma blast";
-  if (c === "ig" || c === "fb") return "Meta ads";
   if (c === "ff") return "F&F site";
   if (c.includes(".")) return "Web / AI search";
   return "Manual or no code";
@@ -106,7 +65,6 @@ export function channelOfSourceCode(code) {
 const OUTREACH_OF = {
   Instantly: "email",
   "Team email": "email",
-  LinkedIn: "linkedin",
   "Luma blast": "events",
 };
 
@@ -123,8 +81,6 @@ function localDate(iso, tz) {
 }
 
 const shortName = (name) => name.replace(/^(Founders\s*(&|N'|N’|and)\s*Funders|F\s*&\s*F Ventures)\s*:?\s*\|?\s*/i, "").trim();
-
-const eventRand = seededRandom(20261126);
 
 /** One record per Luma event with everything the page needs, already bucketed by day. */
 export const EVENTS = an.map((event) => {
@@ -150,14 +106,8 @@ export const EVENTS = an.map((event) => {
   }
 
   const date = localDate(event.start, event.tz);
-  // Sample Luma blasts: a first invite two weeks out, a reminder five days out, a last call two days out.
-  const blastSize = Math.round(event.registered * (4 + 3 * eventRand()));
-  const blasts = [[-14, 0.5], [-5, 0.3], [-2, 0.2]]
-    .map(([offset, share]) => {
-      const sent = Math.round(blastSize * share);
-      return { date: addDays(date, offset), sent, engaged: draw(sent * (0.2 + 0.08 * eventRand()), eventRand) };
-    })
-    .filter((b) => b.sent > 0 && b.date <= SNAPSHOT);
+  // Luma blast sends are not imported yet, so invitations stay empty until they are.
+  const blasts = [];
 
   return {
     id: event.id,
@@ -180,91 +130,16 @@ export const EVENTS = an.map((event) => {
 export const CITIES = [...new Set(EVENTS.map((e) => e.city))].sort();
 
 /* ---------------------------------------------------------------- */
-/* Email and LinkedIn daily series                                   */
+/* Email daily series                                   */
 /* ---------------------------------------------------------------- */
 
 const DAYS = eachDay(SERIES_START, SNAPSHOT);
-const DAY_INDEX = Object.fromEntries(DAYS.map((d, i) => [d, i]));
-
-/** Monthly emails sent before live Instantly data starts (sample). */
-const SAMPLE_EMAIL_MONTHS = {
-  "2025-12": 1600, "2026-01": 2600, "2026-02": 3000, "2026-03": 3400, "2026-04": 2600,
-  "2026-05": 2900, "2026-06": 2400, "2026-07": 2700, "2026-08": 2100, "2026-09": 4300,
-};
-
-function daysInMonth(month) {
-  const [y, m] = month.split("-").map(Number);
-  return new Date(Date.UTC(y, m, 0)).getUTCDate();
-}
-
+/* No email history until Instantly is connected: every day is zero. */
 function buildEmail() {
-  const rand = seededRandom(1015133);
-  const rows = DAYS.map((day) => ({ day, sent: 0, contacted: 0, replied: 0, positive: 0, autoReplies: 0, bounces: 0, meetings: 0, opened: 0 }));
-  const shape = DAYS.map((day) => weekdayFactor(day) * (0.75 + 0.5 * rand()));
-
-  // Sample months: hit the monthly total, pro-rated for partial months.
-  const byMonth = {};
-  DAYS.forEach((day, i) => { if (day < EMAIL_LIVE_FROM) (byMonth[day.slice(0, 7)] ??= []).push(i); });
-  for (const [month, idx] of Object.entries(byMonth)) {
-    const target = Math.round((SAMPLE_EMAIL_MONTHS[month] ?? 2500) * idx.length / daysInMonth(month));
-    allocate(target, idx.map((i) => shape[i])).forEach((n, k) => { rows[idx[k]].sent = n; });
-  }
-  for (const r of rows) {
-    if (r.day >= EMAIL_LIVE_FROM) continue;
-    r.contacted = Math.round(r.sent * 0.72);
-    r.replied = draw(r.sent * 0.0135, rand);
-    r.positive = draw(r.replied * 0.42, rand);
-    r.meetings = draw(r.positive * 0.24, rand);
-    r.bounces = draw(r.sent * 0.021, rand);
-    r.autoReplies = draw(r.sent * 0.0055, rand);
-  }
-
-  // Live window: scale to the real Instantly totals exactly. Volume ramps up into November.
-  const live = rows.filter((r) => r.day >= EMAIL_LIVE_FROM);
-  const liveIdx = live.map((r) => DAY_INDEX[r.day]);
-  const ramp = liveIdx.map((i, k) => shape[i] * (1 + 0.6 * k / live.length));
-  allocate(He.sent, ramp).forEach((n, k) => { live[k].sent = n; });
-  const noisy = (values) => values.map((v) => v * (0.7 + 0.6 * rand()));
-  allocate(He.contacted, live.map((r) => r.sent)).forEach((n, k) => { live[k].contacted = n; });
-  allocate(He.bounces, noisy(live.map((r) => r.sent))).forEach((n, k) => { live[k].bounces = n; });
-  allocate(He.autoReplies, noisy(live.map((r) => r.sent))).forEach((n, k) => { live[k].autoReplies = n; });
-  allocate(He.replies, noisy(live.map((r) => r.sent))).forEach((n, k) => { live[k].replied = n; });
-  allocate(He.interested, live.map((r) => r.replied)).forEach((n, k) => { live[k].positive = n; });
-  allocate(He.meetings, live.map((r) => r.positive)).forEach((n, k) => { live[k].meetings = n; });
-
-  // Opens: no tracking on cold email, so this is modelled at a typical 34–40% of delivered.
-  for (const r of rows) r.opened = draw((r.sent - r.bounces) * (0.34 + 0.06 * rand()), rand);
-  return rows;
-}
-
-function buildLinkedIn() {
-  const rand = seededRandom(2152744);
-  const rows = DAYS.map((day) => ({ day, requests: 0, accepted: 0, messages: 0, replies: 0 }));
-  const shape = DAYS.map((day) => weekdayFactor(day) * (0.8 + 0.4 * rand()));
-  const avgWeekday = (5 + 0.25 + 0.15) / 7;
-  const liveStart = DAY_INDEX[LINKEDIN_LIVE_FROM];
-
-  // Sample history: fewer sending accounts earlier in the year, ramping up to today's volume.
-  rows.forEach((r, i) => {
-    if (i >= liveStart) return;
-    const accountRamp = 0.45 + 0.55 * (i / liveStart);
-    r.requests = draw((uo.sent / 30 / avgWeekday) * accountRamp * shape[i], rand);
-    r.accepted = draw(r.requests * 0.345, rand);
-    r.messages = draw(r.requests * 0.78, rand);
-    r.replies = draw(r.messages * 0.103, rand);
-  });
-
-  // Last 30 days: scale to the real per-account totals.
-  const live = rows.slice(liveStart);
-  allocate(uo.sent, live.map((r, k) => shape[liveStart + k])).forEach((n, k) => { live[k].requests = n; });
-  allocate(uo.accepted, live.map((r) => r.requests * (0.8 + 0.4 * rand()))).forEach((n, k) => { live[k].accepted = n; });
-  allocate(uo.messages, live.map((r) => r.requests * (0.8 + 0.4 * rand()))).forEach((n, k) => { live[k].messages = n; });
-  allocate(uo.replies, live.map((r) => r.messages)).forEach((n, k) => { live[k].replies = n; });
-  return rows;
+  return DAYS.map((day) => ({ day, sent: 0, contacted: 0, replied: 0, positive: 0, autoReplies: 0, bounces: 0, meetings: 0, opened: 0 }));
 }
 
 const EMAIL_DAYS = buildEmail();
-const LINKEDIN_DAYS = buildLinkedIn();
 
 /* ---------------------------------------------------------------- */
 /* Aggregation                                                       */
@@ -318,18 +193,15 @@ export function eventsInRange(from, to, city = "all") {
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
-/** Provenance for a metric whose live data starts at `liveFrom`. */
-const provFrom = (liveFrom, from) => (from >= liveFrom ? "live" : "sample");
 
-/** Combine provenance: any sample makes the total sample, otherwise any estimate makes it an estimate. */
-export function combineProv(...provs) {
-  if (provs.includes("sample")) return "sample";
+/** Combine provenance: any estimate makes the total an estimate. */
+function combineProv(...provs) {
   if (provs.includes("estimate")) return "estimate";
   return "live";
 }
 
 /**
- * Totals for one channel ("email" | "linkedin" | "events" | "overview") between two days, inclusive.
+ * Totals for one channel ("email" | "events" | "overview") between two days, inclusive.
  * `options.city` filters event-based numbers to one city.
  */
 export function summarize(channel, from, to, options = {}) {
@@ -339,7 +211,7 @@ export function summarize(channel, from, to, options = {}) {
     const t = sumRows(EMAIL_DAYS, from, to, ["sent", "contacted", "replied", "positive", "autoReplies", "bounces", "meetings", "opened"]);
     const delivered = t.sent - t.bounces;
     const conversions = conversionsFor("email", from, to);
-    const prov = provFrom(EMAIL_LIVE_FROM, from);
+    const prov = "live";
     return {
       ...t,
       delivered,
@@ -354,23 +226,6 @@ export function summarize(channel, from, to, options = {}) {
       responseRate: ratio(t.replied, t.sent),
       conversionRate: ratio(conversions, t.sent),
       prov: { sent: prov, delivered: prov, replied: prov, positive: prov, bounces: prov, meetings: prov, contacted: prov, autoReplies: prov, opened: "estimate", conversions: "live" },
-    };
-  }
-
-  if (channel === "linkedin") {
-    const t = sumRows(LINKEDIN_DAYS, from, to, ["requests", "accepted", "messages", "replies"]);
-    const conversions = conversionsFor("linkedin", from, to);
-    const prov = provFrom(LINKEDIN_LIVE_FROM, from);
-    return {
-      ...t,
-      conversions,
-      volume: t.requests,
-      responses: t.replies,
-      acceptanceRate: ratio(t.accepted, t.requests),
-      replyRate: ratio(t.replies, t.messages),
-      responseRate: ratio(t.replies, t.requests),
-      conversionRate: ratio(conversions, t.requests),
-      prov: { requests: prov, accepted: prov, messages: prov, replies: prov, conversions: "live" },
     };
   }
 
@@ -407,17 +262,16 @@ export function summarize(channel, from, to, options = {}) {
       responses: engaged,
       responseRate: ratio(engaged, invitations),
       conversionRate: ratio(blastRegistrations, invitations),
-      prov: { created: "estimate", invitations: "sample", engaged: "sample", registrations: "live", attendance: "live", engagement: "live", showRate: "live", conversions: "live" },
+      prov: { created: "estimate", invitations: "live", engaged: "live", registrations: "live", attendance: "live", engagement: "live", showRate: "live", conversions: "live" },
     };
   }
 
   if (channel === "overview") {
     const email = summarize("email", from, to);
-    const linkedin = summarize("linkedin", from, to);
     const events = summarize("events", from, to);
-    const touches = email.sent + linkedin.requests + linkedin.messages + events.invitations;
-    const responses = email.replied + linkedin.replies + events.engaged;
-    const attributed = email.conversions + linkedin.conversions + events.conversions;
+    const touches = email.sent + events.invitations;
+    const responses = email.replied + events.engaged;
+    const attributed = email.conversions + events.conversions;
     return {
       touches,
       responses,
@@ -428,13 +282,13 @@ export function summarize(channel, from, to, options = {}) {
       responseRate: ratio(responses, touches),
       conversionRate: ratio(attributed, touches),
       prov: {
-        touches: combineProv(email.prov.sent, linkedin.prov.requests, events.prov.invitations),
-        responses: combineProv(email.prov.replied, linkedin.prov.replies, events.prov.engaged),
+        touches: combineProv(email.prov.sent, events.prov.invitations),
+        responses: combineProv(email.prov.replied, events.prov.engaged),
         registrations: "live",
-        conversionRate: combineProv(email.prov.sent, linkedin.prov.requests, events.prov.invitations),
+        conversionRate: combineProv(email.prov.sent, events.prov.invitations),
         attendance: "live",
       },
-      channels: { email, linkedin, events },
+      channels: { email, events },
     };
   }
 
@@ -485,7 +339,6 @@ export function timeSeries(from, to, city = "all") {
       rows.set(key, {
         key, label: formatDay(key < from ? from : key),
         emailSent: 0, emailReplies: 0, emailConversions: 0,
-        linkedinRequests: 0, linkedinAccepted: 0, linkedinReplies: 0, linkedinConversions: 0,
         invitations: 0, registrations: 0, eventConversions: 0,
       });
     }
@@ -493,13 +346,11 @@ export function timeSeries(from, to, city = "all") {
   };
   for (const day of eachDay(from, to)) row(day);
   for (const r of EMAIL_DAYS) if (inRange(r.day, from, to)) { const b = row(r.day); b.emailSent += r.sent; b.emailReplies += r.replied; }
-  for (const r of LINKEDIN_DAYS) if (inRange(r.day, from, to)) { const b = row(r.day); b.linkedinRequests += r.requests; b.linkedinAccepted += r.accepted; b.linkedinReplies += r.replies; }
   for (const e of EVENTS) {
     for (const [day, channels] of Object.entries(e.dailyByChannel)) {
       if (!inRange(day, from, to)) continue;
       const b = row(day);
       b.emailConversions += (channels.Instantly ?? 0) + (channels["Team email"] ?? 0);
-      b.linkedinConversions += channels.LinkedIn ?? 0;
       if (city === "all" || e.city === city) b.eventConversions += channels["Luma blast"] ?? 0;
     }
     if (city !== "all" && e.city !== city) continue;

@@ -57,7 +57,7 @@ def fake_query(*messages: Any, captured: dict[str, Any] | None = None) -> Any:
 
 def test_options_lock_claude_down(tmp_path: Path) -> None:
     o = build_options(
-        "reply_drafter", "sys", settings(ANTHROPIC_API_KEY="k", DEFAULT_MODEL="claude-test"), run_dir=tmp_path
+        "brain", "sys", settings(ANTHROPIC_API_KEY="k", DEFAULT_MODEL="claude-test"), run_dir=tmp_path
     )
     assert o.tools == [] and o.allowed_tools == []
     assert {"Bash", "Read", "Write", "WebFetch", "Agent"} <= set(o.disallowed_tools)
@@ -141,7 +141,7 @@ async def test_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_run_returns_result_text(monkeypatch: pytest.MonkeyPatch) -> None:
     cap: dict[str, Any] = {}
     monkeypatch.setattr(claude_mod, "query", fake_query(result(), captured=cap))
-    r = await run_claude("reply_drafter", "sys", "hello", settings(ANTHROPIC_API_KEY="k"))
+    r = await run_claude("brain", "sys", "hello", settings(ANTHROPIC_API_KEY="k"))
     assert r.text == "Thanks Priya, glad it fits."
     assert r.cost_usd == 0.012
     assert cap["prompt"] == "hello"
@@ -185,25 +185,19 @@ def test_status_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     assert body["model"] == get_settings().DEFAULT_MODEL
 
 
-def test_draft_without_key_is_503(monkeypatch: pytest.MonkeyPatch) -> None:
-    r = _client(monkeypatch).post("/api/ai/draft-reply", json={"inbound_text": "Which VCs are coming?"})
-    assert r.status_code == 503
+def test_reply_drafter_is_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = _client(monkeypatch, ANTHROPIC_API_KEY="k").post("/api/ai/draft-reply", json={"inbound_text": "Hi"})
+    assert r.status_code in (404, 405)
 
 
-def test_draft_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ask_runs_with_the_brain_skills(monkeypatch: pytest.MonkeyPatch) -> None:
     cap: dict[str, Any] = {}
-    monkeypatch.setattr(claude_mod, "query", fake_query(result("Great question."), captured=cap))
-    c = _client(monkeypatch, ANTHROPIC_API_KEY="k")
-    r = c.post(
-        "/api/ai/draft-reply", json={"inbound_text": "Which VCs?", "lead_name": "Priya", "event": "Boston"}
-    )
-    assert r.status_code == 200
-    assert r.json()["text"] == "Great question."
-    assert "Priya" in cap["prompt"] and "Which VCs?" in cap["prompt"]
+    monkeypatch.setattr(claude_mod, "query", fake_query(result("Answer."), captured=cap))
+    r = _client(monkeypatch, ANTHROPIC_API_KEY="k").post("/api/ai/ask", json={"question": "Best campaign?"})
+    assert r.status_code == 200 and "Best campaign?" in cap["prompt"]
     system = cap["options"].system_prompt
-    for skill in ("fnf-voice", "objection-handling", "vcrp-founder-reply"):
-        assert f'<skill name="{skill}">' in system  # the drafter runs with its skills
-    assert '<skill name="triage-rules">' not in system  # and only its own
+    assert '<skill name="campaign-kpis">' in system
+    assert '<skill name="triage-rules">' not in system  # only its own skills
 
 
 def test_ask_endpoint_and_validation(monkeypatch: pytest.MonkeyPatch) -> None:

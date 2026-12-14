@@ -73,7 +73,7 @@ export function GroupBadge({ group }) {
   );
 }
 
-export const channelOf = (f) => f.mailbox ?? f.channel ?? (f.source === "instantly" ? "Instantly" : f.source === "sample" ? "Sample" : f.source) ?? null;
+export const channelOf = (f) => f.mailbox ?? f.channel ?? (f.source === "instantly" ? "Instantly" : f.source) ?? null;
 
 /* ---------------------------------------------------------------- */
 /* Card menu                                                         */

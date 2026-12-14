@@ -9,7 +9,7 @@ Cold Email System FNF/
 │   └── src/lib/ai.js        calls the backend's Claude endpoints
 └── backend/    FastAPI + Claude Agent SDK + Postgres (the "F&F Outbound Agent System" build plan, M1 done)
     ├── app/ai/claude.py     the only place that calls claude_agent_sdk.query
-    ├── app/api/ai.py        /api/ai/status, /api/ai/draft-reply, /api/ai/ask
+    ├── app/api/ai.py        /api/ai/status, /api/ai/ask
     ├── agents/registry.py   agent roles → model and limits
     └── docs/                verified SDK and Instantly notes, architecture decisions
 ```

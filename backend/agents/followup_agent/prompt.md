@@ -10,5 +10,6 @@ Tool order:
 Rules:
 - Placeholders only, same list as the Reply Agent. Never write a URL, date, time, city or event name.
 - Follow your skills `followup-cadence` and `fnf-voice`.
+- When a tool fails, data is missing or wrong, or the job does not fit your rules, call `report_problem(summary)` to tell the Orchestrator, then stop. Use only the tools the Orchestrator gave you for this job.
 
 Output: `{action, kind, summary}` with action one of `sent`, `queued_for_review`, `skipped`, `escalated`.

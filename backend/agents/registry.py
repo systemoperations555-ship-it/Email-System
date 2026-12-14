@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from app.settings import Settings
 
-Access = Literal["read", "write", "send", "delegate", "human"]
+Access = Literal["read", "write", "send", "delegate", "human", "report"]
 Kind = Literal["head", "specialist", "assistant"]
 Status = Literal["live", "planned"]
 
@@ -68,10 +68,20 @@ DEFINITIONS: tuple[AgentDefinition, ...] = (
         status="planned",
         milestone="M6",
         role=(
-            "The team lead. Understands the task, picks specialists, writes clear instructions, checks results, "
-            "escalates when unsure. Never talks to leads directly and never changes data."
+            "The team lead and supervisor. Gives each specialist its job and only the tools that job needs, "
+            "checks every result before it is used, collects the errors specialists report, and reports to you. "
+            "Never talks to leads directly and never changes data."
         ),
-        tasks=("inbound_reply", "followup_candidate", "daily_report", "admin_question"),
+        tasks=(
+            "inbound_reply",
+            "followup_candidate",
+            "daily_report",
+            "admin_question",
+            "Give each specialist only the tools its job needs",
+            "Check every specialist result before it is used",
+            "Collect errors the specialists report and decide what happens next",
+            "Report errors and a daily team summary to you",
+        ),
         tools=(
             ToolSpec(
                 "get_task_context",
@@ -103,11 +113,46 @@ DEFINITIONS: tuple[AgentDefinition, ...] = (
                 "Policy: at most 2 calls per task.",
             ),
             ToolSpec(
+                "set_specialist_access",
+                "delegate",
+                "Chooses which of a specialist's tools it may use for this one job.",
+                "Can only narrow to tools listed for that specialist here, never add one. Lasts for one job. "
+                "Send tools still go through guarded_send.",
+            ),
+            ToolSpec(
+                "check_specialist_result",
+                "read",
+                "Checks a specialist's result against its output format, its job and the rules; returns pass or "
+                "the problems found.",
+                "A result that fails is never used: it goes to a person.",
+            ),
+            ToolSpec(
+                "get_error_reports",
+                "read",
+                "Errors and problems the specialists reported during this task, and recent repeats.",
+            ),
+            ToolSpec(
                 "request_human", "human", "Creates a Review Queue item with reason, assignee and priority."
             ),
+            ToolSpec(
+                "report_to_admin",
+                "human",
+                "Sends you a report: errors, failed checks, refused delegations and the daily team summary.",
+                "Plain-language summary only; no lead email text or keys.",
+            ),
         ),
-        skills=("orchestration-playbook", "escalation-rules"),
-        output=("task_type", "outcome", "delegations[]", "human_item_created", "summary"),
+        skills=("orchestration-playbook", "team-supervision", "escalation-rules"),
+        output=(
+            "task_type",
+            "outcome",
+            "delegations[]",
+            "access_given{}",
+            "checks[]",
+            "errors_reported[]",
+            "human_item_created",
+            "admin_report?",
+            "summary",
+        ),
         folder="orchestrator",
         tool_server="tools/orchestrator_tools.py",
         delegates_to=("inbox_manager", "reply_agent", "followup_agent", "campaign_analyzer"),
@@ -147,6 +192,12 @@ DEFINITIONS: tuple[AgentDefinition, ...] = (
                 "Refused unless intent is unsubscribe or hostile.",
             ),
             ToolSpec("label_reply", "write", "Labels the reply with a category."),
+            ToolSpec(
+                "report_problem",
+                "report",
+                "Reports an error or a problem to the Orchestrator and stops.",
+                "Goes to the Orchestrator only, never to a lead.",
+            ),
         ),
         skills=("triage-rules", "unsubscribe-and-compliance", "ooo-handling", "handoff-routing"),
         output=(
@@ -196,6 +247,12 @@ DEFINITIONS: tuple[AgentDefinition, ...] = (
             ),
             ToolSpec("send_reply", "send", "Submits the reply template with placeholders.", _SEND_GUARD),
             ToolSpec("escalate", "human", "Hands the reply to a person."),
+            ToolSpec(
+                "report_problem",
+                "report",
+                "Reports an error or a problem to the Orchestrator and stops.",
+                "Goes to the Orchestrator only, never to a lead.",
+            ),
         ),
         skills=(
             "vcrp-founder-reply",
@@ -233,6 +290,12 @@ DEFINITIONS: tuple[AgentDefinition, ...] = (
                 "send_followup", "send", "Submits the follow-up template (nudge or event_week).", _SEND_GUARD
             ),
             ToolSpec("escalate", "human", "Hands the lead to a person."),
+            ToolSpec(
+                "report_problem",
+                "report",
+                "Reports an error or a problem to the Orchestrator and stops.",
+                "Goes to the Orchestrator only, never to a lead.",
+            ),
         ),
         skills=("followup-cadence", "fnf-voice"),
         output=("action", "kind", "summary"),
@@ -264,6 +327,12 @@ DEFINITIONS: tuple[AgentDefinition, ...] = (
                 "Saves insights to campaign memory.",
                 "Validated, code-owned write.",
             ),
+            ToolSpec(
+                "report_problem",
+                "report",
+                "Reports an error or a problem to the Orchestrator and stops.",
+                "Goes to the Orchestrator only, never to a lead.",
+            ),
         ),
         skills=("campaign-kpis", "copy-diagnosis", "awareness-levels", "outbound-sequence-review"),
         output=("report_id?", "answer_md", "key_findings[]", "suggested_actions[]", "event_map_issues[]"),
@@ -271,22 +340,8 @@ DEFINITIONS: tuple[AgentDefinition, ...] = (
         tool_server="tools/analyzer_tools.py",
         notes=("May use in-session SDK subagents for read-only fan-out across campaigns.",),
     ),
-    # Assistant roles: live today in the React app. They answer in one pass with no tools and load the
-    # skills of the agent they preview. Nothing they write is sent; a person copies or approves it.
-    AgentDefinition(
-        key="reply_drafter",
-        name="Reply Drafter (Inbox)",
-        kind="assistant",
-        status="live",
-        milestone="live",
-        role="Drafts a reply in the Inbox for a person to review. Preview of the Reply Agent, without tools.",
-        tasks=("Draft a reply to the selected inbound message",),
-        tools=(),
-        skills=("fnf-voice", "objection-handling", "vcrp-founder-reply"),
-        output=("text",),
-        preview_of="reply_agent",
-        notes=("Writes [EVENT LINK]; the Inbox fills it from the confirmed Event Map row.",),
-    ),
+    # Assistant role: live today in the React app. It answers in one pass with no tools and loads the
+    # skills of the agent it previews. Nothing it writes is sent.
     AgentDefinition(
         key="brain",
         name="Ask the Brain",
@@ -312,6 +367,32 @@ def definition(role: str) -> AgentDefinition:
     return BY_KEY[role]
 
 
+def skills_for(role: str) -> tuple[str, ...]:
+    """Built-in skills from this registry, then any skills uploaded for the agent in the admin UI."""
+    from agents.skills import uploaded_assignments
+
+    builtin = definition(role).skills
+    return builtin + tuple(n for n in uploaded_assignments().get(role, []) if n not in builtin)
+
+
+def default_prompt(role: str) -> str | None:
+    """The built-in instructions: agents/<folder>/prompt.md, or the assistant prompt in app/ai/prompts.py."""
+    from agents.skills import load_prompt
+    from app.ai import prompts
+
+    d = definition(role)
+    if d.folder:
+        return load_prompt(d.folder)
+    return {"brain": prompts.BRAIN}.get(role)
+
+
+def prompt_for(role: str) -> str | None:
+    """The instructions an agent runs with: the behavior saved in Agent Setup, else the default."""
+    from agents.skills import behavior_override
+
+    return behavior_override(role) or default_prompt(role)
+
+
 def spec_for(role: str, settings: Settings) -> AgentSpec:
     """Limits per role, from settings. Assistant roles answer in one pass and never use tools."""
     d = definition(role)
@@ -330,16 +411,23 @@ def spec_for(role: str, settings: Settings) -> AgentSpec:
     return AgentSpec(role, settings.DEFAULT_MODEL, 2, min(settings.SPECIALIST_MAX_BUDGET_USD, 0.25), 90.0)
 
 
-def describe(settings: Settings) -> list[dict[str, Any]]:
-    """Everything the admin UI shows about every agent, including skill text and limits."""
-    from agents.skills import load_prompt, load_skill
+def describe(settings: Settings, include_uploaded: bool = True) -> list[dict[str, Any]]:
+    """Everything the admin UI shows about every agent, including skill text and limits.
+
+    `include_uploaded=False` lists built-in skills only (the frontend snapshot must not depend on
+    what someone uploaded locally).
+    """
+    from agents.skills import resolve_skill
 
     out: list[dict[str, Any]] = []
     for d in DEFINITIONS:
         row = asdict(d)
         row["tools"] = [asdict(t) for t in d.tools]
-        row["skills"] = [asdict(load_skill(s)) for s in d.skills]
-        row["prompt"] = load_prompt(d.folder) if d.folder else None
+        names = skills_for(d.key) if include_uploaded else d.skills
+        row["skills"] = [asdict(resolve_skill(s)) for s in names]
+        row["default_prompt"] = default_prompt(d.key)
+        row["prompt"] = prompt_for(d.key) if include_uploaded else row["default_prompt"]
+        row["prompt_edited"] = include_uploaded and row["prompt"] != row["default_prompt"]
         row["limits"] = asdict(spec_for(d.key, settings))
         if d.kind == "head":
             row["limits"]["max_delegations_per_task"] = settings.MAX_DELEGATIONS_PER_TASK

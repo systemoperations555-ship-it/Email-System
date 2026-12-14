@@ -1,4 +1,6 @@
-"""Claude-powered assistant endpoints for the React app. Read-only: they return text and never send anything.
+"""Claude-powered Ask the Brain endpoint for the React app.
+
+Read-only: it returns text and never sends anything.
 
 Admin sign-in arrives with M5; until then run the API on localhost only.
 """
@@ -8,9 +10,8 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from agents.registry import definition
+from agents.registry import definition, prompt_for, skills_for
 from agents.skills import with_skills
-from app.ai import prompts
 from app.ai.claude import ClaudeCallFailed, ClaudeNotConfigured, run_claude, sdk_version
 from app.settings import get_settings
 
@@ -21,16 +22,6 @@ class AiStatus(BaseModel):
     configured: bool
     model: str
     sdk_version: str
-
-
-class DraftReplyIn(BaseModel):
-    inbound_text: str = Field(min_length=1, max_length=8000)
-    lead_name: str | None = Field(None, max_length=200)
-    company: str | None = Field(None, max_length=200)
-    campaign: str | None = Field(None, max_length=200)
-    event: str | None = Field(None, max_length=300)
-    intent: str | None = Field(None, max_length=200)
-    current_draft: str | None = Field(None, max_length=4000)
 
 
 class AskIn(BaseModel):
@@ -52,22 +43,8 @@ async def status() -> AiStatus:
     )
 
 
-def _context_block(body: DraftReplyIn) -> str:
-    rows = [
-        ("Lead", body.lead_name),
-        ("Company", body.company),
-        ("Campaign", body.campaign),
-        ("Event", body.event),
-        ("Classified intent", body.intent),
-    ]
-    lines = [f"{k}: {v}" for k, v in rows if v]
-    if body.current_draft:
-        lines.append(f"Earlier draft (improve on it):\n{body.current_draft}")
-    return "\n".join(lines)
-
-
-async def _call(role: str, system: str, prompt: str) -> AiOut:
-    system = with_skills(system, definition(role).skills)
+async def _call(role: str, prompt: str) -> AiOut:
+    system = with_skills(prompt_for(role) or "", skills_for(role), has_tools=bool(definition(role).tools))
     try:
         r = await run_claude(role, system, prompt, get_settings())
     except ClaudeNotConfigured as exc:
@@ -79,13 +56,7 @@ async def _call(role: str, system: str, prompt: str) -> AiOut:
     return AiOut(text=r.text, model=r.model, cost_usd=r.cost_usd)
 
 
-@router.post("/draft-reply")
-async def draft_reply(body: DraftReplyIn) -> AiOut:
-    prompt = f"{_context_block(body)}\n\nThe lead wrote:\n<<<\n{body.inbound_text}\n>>>\n\nDraft our reply."
-    return await _call("reply_drafter", prompts.REPLY_DRAFTER, prompt)
-
-
 @router.post("/ask")
 async def ask(body: AskIn) -> AiOut:
     prompt = f"Context:\n{body.context or '(none provided)'}\n\nQuestion: {body.question}"
-    return await _call("brain", prompts.BRAIN, prompt)
+    return await _call("brain", prompt)

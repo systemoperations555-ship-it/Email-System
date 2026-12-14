@@ -58,7 +58,11 @@ def test_build_prompt_skill_lists() -> None:
         "handoff-routing",
     )
     assert registry.definition("followup_agent").skills == ("followup-cadence", "fnf-voice")
-    assert registry.definition("orchestrator").skills == ("orchestration-playbook", "escalation-rules")
+    assert registry.definition("orchestrator").skills == (
+        "orchestration-playbook",
+        "team-supervision",
+        "escalation-rules",
+    )
 
 
 def test_only_reply_and_followup_agents_can_send() -> None:
@@ -75,8 +79,39 @@ def test_head_never_writes_or_sends() -> None:
     assert access <= {"read", "delegate", "human"}
 
 
+def test_reply_drafter_is_removed() -> None:
+    assert "reply_drafter" not in registry.ROLES
+    assert [d.key for d in registry.DEFINITIONS if d.kind == "assistant"] == ["brain"]
+
+
+def test_orchestrator_supervises_the_team() -> None:
+    d = registry.definition("orchestrator")
+    tools = {t.name: t.access for t in d.tools}
+    assert tools["set_specialist_access"] == "delegate"
+    assert tools["check_specialist_result"] == "read"
+    assert tools["get_error_reports"] == "read"
+    assert tools["report_to_admin"] == "human"
+    assert "never add" in next(t.guard for t in d.tools if t.name == "set_specialist_access")
+    assert set(d.delegates_to) == {k for k in PLANNED if k != "orchestrator"}
+
+
+@pytest.mark.parametrize("key", [k for k in PLANNED if k != "orchestrator"])
+def test_every_specialist_reports_problems_to_the_orchestrator(key: str) -> None:
+    d = registry.definition(key)
+    report = [t for t in d.tools if t.access == "report"]
+    assert [t.name for t in report] == ["report_problem"]
+    assert "report_problem" in load_prompt(d.folder or "")
+
+
+def test_only_specialists_have_report_access() -> None:
+    for d in registry.DEFINITIONS:
+        if d.kind != "specialist":
+            assert all(t.access != "report" for t in d.tools)
+
+
 def test_analyzer_has_no_instantly_or_luma_writes() -> None:
-    writes = {t.name for t in registry.definition("campaign_analyzer").tools if t.access != "read"}
+    tools = registry.definition("campaign_analyzer").tools
+    writes = {t.name for t in tools if t.access not in ("read", "report")}
     assert writes == {"save_report", "save_campaign_insights"}
 
 
@@ -117,7 +152,7 @@ def test_limits_come_from_settings() -> None:
     s = Settings(_env_file=None, HEAD_MAX_TURNS=7, SPECIALIST_MAX_BUDGET_USD=0.4)  # type: ignore[call-arg]
     assert registry.spec_for("orchestrator", s).max_turns == 7
     assert registry.spec_for("reply_agent", s).max_budget_usd == 0.4
-    assert registry.spec_for("reply_drafter", s).max_turns == 2
+    assert registry.spec_for("brain", s).max_turns == 2
     assert registry.spec_for("reply_agent", s).model == s.DEFAULT_MODEL
 
 

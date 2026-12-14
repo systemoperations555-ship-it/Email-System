@@ -1,106 +1,119 @@
+/*
+  Workflows: the team's automations (create, open, duplicate, delete).
+*/
 import React from "react";
+import { useNavigate } from "react-router-dom";
 import clsx from "clsx";
-import { ArrowDown as ArrowDownIcon, ChevronRight as ChevronRightIcon, Hourglass as HourglassIcon, TrendingDown as TrendingDownIcon, UserRound as UserRoundIcon } from "lucide-react";
-import { PageHeader, Panel, ProvBadge, Section, StatStrip } from "../../components/ui.jsx";
+import { Copy as CopyIcon, Plus as PlusIcon, Trash2 as TrashIcon, Workflow as WorkflowIcon } from "lucide-react";
+import { Badge, ConfirmDialog, Drawer, EmptyState, PageHeader, StatStrip } from "../../components/ui.jsx";
+import { ACTIONS, CATEGORIES, TEMPLATES, TRIGGERS, allSteps, createFromTemplate, deleteWorkflow, saveWorkflow, uid, useWorkflows, workflowIssues } from "../../lib/workflows.js";
 
-/* Email work, stage by stage. Each row hands off to the next. */
-const u2 = [{
-  dept: "List building",
-  steps: [
-    { s: "Leads sourced", vol: 16874, wait: "1d" },
-    { s: "Enriched", vol: 14200, wait: "6h" },
-    { s: "Verified", vol: 10900, wait: "2d", hot: true },
-    { s: "Deduped", vol: 10857, wait: "1h" },
-  ]
-}, {
-  dept: "Sequencing & sending",
-  steps: [
-    { s: "Copy drafted", vol: 8, wait: "4h" },
-    { s: "Copy approved", vol: 7, wait: "1d" },
-    { s: "Loaded in Instantly", vol: 7, wait: "2h" },
-    { s: "Sent", vol: 15133, wait: "daily caps" },
-  ]
-}, {
-  dept: "Reply handling",
-  steps: [
-    { s: "Replies received", vol: 301, wait: "—" },
-    { s: "Classified", vol: 301, wait: "5 min" },
-    { s: "Draft approved", vol: 210, wait: "3h", hot: true },
-    { s: "Answered", vol: 218, wait: "—" },
-  ]
-}, {
-  dept: "Follow-up & conversion",
-  steps: [
-    { s: "Interested", vol: 93, wait: "—" },
-    { s: "Follow-up sent", vol: 71, wait: "2d", hot: true },
-    { s: "Meeting booked", vol: 22, wait: "4d" },
-    { s: "Registered", vol: 75, wait: "—" },
-  ]
-}];
+const when = (iso) => (iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "—");
 
-const FINDINGS = [{
-  icon: HourglassIcon,
-  title: "Biggest bottleneck",
-  body: <><b>Lead verification</b> waits ~2 days because NeverBounce credits ran out. New lists sit unverified and campaigns start late.</>
-}, {
-  icon: UserRoundIcon,
-  title: "Slowest human step",
-  body: <><b>Approving reply drafts</b> takes ~3 hours on average. Interested leads cool off; a twice-daily approval pass is proposed.</>
-}, {
-  icon: TrendingDownIcon,
-  title: "Biggest drop-off",
-  body: <><b>Interested → follow-up sent</b> loses ~24%: follow-ups slip when the owner is out. The Follow-Up agent can draft them the same day.</>
-}];
+function WorkflowCard({ wf, onOpen, onDuplicate, onDelete }) {
+  const steps = allSteps(wf);
+  const issues = workflowIssues(wf).length;
+  const first = wf.triggers[0];
+  const T = first ? TRIGGERS[first.type] : null;
+  const cats = [...new Set(steps.map((s) => ACTIONS[s.type]?.cat).filter(Boolean))];
+  return (
+    <div className="card p-4 flex flex-col min-w-0">
+      <button type="button" onClick={onOpen} className="text-left flex-1 min-w-0 focus-visible:outline-none group">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className={clsx("h-9 w-9 shrink-0 rounded-[10px] inline-flex items-center justify-center", CATEGORIES.trigger.tile)}>{T ? <T.icon size={16} /> : <WorkflowIcon size={16} />}</span>
+            <div className="min-w-0">
+              <div className="font-semibold truncate group-hover:text-accent transition-colors" title={wf.name}>{wf.name || "Untitled workflow"}</div>
+              <div className="text-xs text-sub truncate">{T ? T.label : "No trigger yet"}{wf.triggers.length > 1 ? ` + ${wf.triggers.length - 1} more` : ""}</div>
+            </div>
+          </div>
+          <Badge tone={wf.status === "published" ? "good" : "neutral"}>{wf.status === "published" ? "Published" : "Draft"}</Badge>
+        </div>
+        {wf.description && <p className="text-sm text-sub mt-2 line-clamp-2">{wf.description}</p>}
+        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+          {cats.map((c) => <span className={clsx("chip !text-[11px]", CATEGORIES[c].tile)} key={c}>{CATEGORIES[c].label}</span>)}
+        </div>
+      </button>
+      <div className="mt-3 pt-3 border-t border-line flex items-center gap-3 text-xs text-sub">
+        <span className="num">{steps.length} step{steps.length === 1 ? "" : "s"}</span>
+        {issues > 0 && <span className="text-warning">{issues} to finish</span>}
+        <span>Edited {when(wf.updatedAt)}</span>
+        <span className="ml-auto flex gap-1">
+          <button type="button" className="icon-btn !h-7 !w-7" aria-label={`Duplicate ${wf.name}`} onClick={onDuplicate}><CopyIcon size={13} /></button>
+          <button type="button" className="icon-btn !h-7 !w-7" aria-label={`Delete ${wf.name}`} onClick={onDelete}><TrashIcon size={13} /></button>
+        </span>
+      </div>
+    </div>
+  );
+}
 
-function WorkflowsPage() {
-  const steps = u2.flatMap(e => e.steps);
-  return <React.Fragment>
-    <PageHeader title="Workflow Intelligence" sub="How cold email work moves from list to registration. Volume, average wait, and where work piles up (red = bottleneck)." actions={<ProvBadge prov="sample" />} />
-
-    <StatStrip items={[
-      { label: "Stages in flow", value: u2.length },
-      { label: "Steps tracked", value: steps.length },
-      { label: "Bottlenecks", value: steps.filter(n => n.hot).length, tone: "bad" }
-    ]} />
-
-    <Section title="What to fix first">
-      <div className="grid gap-4 md:grid-cols-3">
-        {FINDINGS.map(f => (
-          <Panel title={<span className="inline-flex items-center gap-2"><span className="h-7 w-7 rounded-[8px] bg-danger-soft text-danger inline-flex items-center justify-center"><f.icon size={15} /></span>{f.title}</span>} key={f.title}>
-            <p className="text-sm">{f.body}</p>
-          </Panel>
+function MyWorkflows({ onCreate }) {
+  const navigate = useNavigate();
+  const { workflows, loading } = useWorkflows();
+  const [del, setDel] = React.useState(null);
+  const live = workflows.filter((w) => w.status === "published").length;
+  if (loading) return <div className="card p-10 text-center text-sm text-sub">Loading workflows…</div>;
+  if (!workflows.length) {
+    return (
+      <div className="card">
+        <EmptyState icon={WorkflowIcon} title="No workflows yet" action={<button type="button" className="btn-primary" onClick={onCreate}><PlusIcon size={15} />Create workflow</button>}>
+          Automate replies, follow-ups, clean-up and syncs with other apps. Start from a template or a blank canvas.
+        </EmptyState>
+      </div>
+    );
+  }
+  return (
+    <React.Fragment>
+      <StatStrip items={[{ label: "Workflows", value: workflows.length }, { label: "Published", value: live, tone: live ? "good" : undefined }, { label: "Drafts", value: workflows.length - live }]} />
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <button type="button" onClick={onCreate} className="wf-add-trigger !min-h-[148px] !rounded-[16px] flex-col">
+          <PlusIcon size={22} />Create workflow
+        </button>
+        {workflows.map((wf) => (
+          <WorkflowCard
+            key={wf.id} wf={wf}
+            onOpen={() => navigate(`/workflows/${wf.id}`)}
+            onDuplicate={async () => { const copy = { ...JSON.parse(JSON.stringify(wf)), id: uid("wf_"), name: `${wf.name} (copy)`, status: "draft" }; await saveWorkflow(copy); }}
+            onDelete={() => setDel(wf)}
+          />
         ))}
       </div>
-    </Section>
+      {del && <ConfirmDialog title={`Delete “${del.name}”?`} body={<p>The workflow and its steps are removed for the whole team.</p>} confirm="Delete" danger onConfirm={async () => { await deleteWorkflow(del.id); setDel(null); }} onCancel={() => setDel(null)} />}
+    </React.Fragment>
+  );
+}
 
-    <Section title="Flow map" sub="Each row is a stage; work hands off to the next row.">
-      <Panel flush>
-        <div className="overflow-x-auto scroll-thin">
-          <ol className="divide-y divide-line min-w-[720px]">
-            {u2.map((e, t) => (
-              <li className="px-5 py-4" key={e.dept}>
-                <div className="flex items-baseline justify-between gap-3 mb-2.5">
-                  <h4 className="text-sm font-semibold">{e.dept}</h4>
-                  {t < u2.length - 1 && <span className="text-xs text-sub inline-flex items-center gap-1"><ArrowDownIcon size={12} />Hands off to {u2[t + 1].dept}</span>}
-                </div>
-                <div className="flex items-center gap-2">
-                  {e.steps.map((n, r) => (
-                    <div className="flex items-center gap-2 flex-1 min-w-0" key={n.s}>
-                      <div className={clsx("rounded-[10px] px-3 py-2.5 flex-1 min-w-0", n.hot ? "bg-danger-soft" : "bg-muted")}>
-                        <div className={clsx("text-sm font-medium truncate", n.hot && "text-danger")} title={n.s}>{n.s}</div>
-                        <div className="text-xs text-sub num mt-0.5">{n.vol.toLocaleString()} items · wait {n.wait}</div>
-                      </div>
-                      {r < e.steps.length - 1 && <ChevronRightIcon size={16} className="text-sub shrink-0" />}
-                    </div>
-                  ))}
-                </div>
-              </li>
-            ))}
-          </ol>
+function WorkflowsPage() {
+  const navigate = useNavigate();
+  const [picking, setPicking] = React.useState(false);
+  const create = async (tplId) => {
+    const wf = createFromTemplate(tplId);
+    await saveWorkflow(wf);
+    navigate(`/workflows/${wf.id}`);
+  };
+  return (
+    <React.Fragment>
+      <PageHeader
+        title="Workflows"
+        sub="Build automations visually: triggers, conditions, delays, follow-ups, apps, webhooks and API calls."
+        actions={<button type="button" className="btn-primary" onClick={() => setPicking(true)}><PlusIcon size={15} />Create workflow</button>}
+      />
+      <MyWorkflows onCreate={() => setPicking(true)} />
+      <Drawer open={picking} onClose={() => setPicking(false)} title="Create a workflow" sub="Start from a template and change anything, or start blank." width={520}>
+        <div className="space-y-2">
+          {TEMPLATES.map((t) => (
+            <button type="button" key={t.id} onClick={() => create(t.id)} className="w-full text-left rounded-[12px] border border-line px-4 py-3 hover:bg-muted hover:border-accent/40 transition-colors flex items-start gap-3">
+              <span className={clsx("h-9 w-9 shrink-0 rounded-[10px] inline-flex items-center justify-center", t.id === "blank" ? "bg-muted text-ink" : CATEGORIES.trigger.tile)}>{t.id === "blank" ? <PlusIcon size={16} /> : <WorkflowIcon size={16} />}</span>
+              <span className="min-w-0">
+                <span className="block font-medium">{t.label}</span>
+                <span className="block text-sm text-sub">{t.desc}</span>
+              </span>
+            </button>
+          ))}
         </div>
-      </Panel>
-    </Section>
-  </React.Fragment>;
+      </Drawer>
+    </React.Fragment>
+  );
 }
 
 export { WorkflowsPage };

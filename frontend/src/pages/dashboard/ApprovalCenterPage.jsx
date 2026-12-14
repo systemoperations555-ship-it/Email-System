@@ -7,14 +7,11 @@
 import React from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import clsx from "clsx";
-import {
-  ArrowRight as ArrowRightIcon, Bot as BotIcon, Check as CheckIcon, CircleCheck as CircleCheckIcon,
-  MessageSquareReply as ReplyIcon, Pencil as PencilIcon, Send as SendIcon, Sparkles as SparklesIcon, X as XIcon,
-} from "lucide-react";
+import { ArrowRight as ArrowRightIcon, Bot as BotIcon, Check as CheckIcon, CircleCheck as CircleCheckIcon, MessageSquareReply as ReplyIcon, Pencil as PencilIcon, Send as SendIcon, X as XIcon } from "lucide-react";
 import { AgentAvatar } from "../../components/agents/AgentAvatar.jsx";
-import { Badge, EmptyState, PageHeader, Panel, ProvBadge, ScoreBadge, Segmented, StatStrip } from "../../components/ui.jsx";
-import { wa as agentActions, xn as agents } from "../../data/seed.js";
-import { Jx, fn, yr } from "../../lib/core.js";
+import { Badge, EmptyState, PageHeader, Panel, ScoreBadge, Segmented, StatStrip } from "../../components/ui.jsx";
+import { wa as agentActions } from "../../data/seed.js";
+import { Jx, Tn, fn, yr } from "../../lib/core.js";
 import { CONVERSATIONS } from "../outreach/OutreachInboxPage.jsx";
 import { EMAIL_AGENTS, awaitingApproval } from "../home/HomePage.jsx";
 
@@ -115,7 +112,7 @@ function AgentActions({ items }) {
     <Panel flush>
       <ul className="divide-y divide-line">
         {items.map((a) => {
-          const agent = agents.find((x) => x.id === a.agent);
+          const agent = Tn[a.agent];
           return (
             <li className="px-5 py-4" key={a.id}>
               <div className="flex items-start gap-3">
@@ -179,7 +176,7 @@ function ApprovalCenterPage() {
         <section className="section" id="reply-drafts">
           <QueueHead icon={ReplyIcon} title="Reply drafts" sub="AI-drafted answers to lead replies. Approve to send, edit in the inbox, or reject." count={repliesWaiting} to="/outreach/inbox" linkLabel="Open inbox" />
           <ReplyDrafts items={replyDrafts} decided={decided} decide={(id, state) => setDecided((d) => ({ ...d, [id]: state }))} />
-          <p className="text-[12px] text-sub mt-2 flex items-center gap-1.5">Decisions are kept for this session <ProvBadge prov="sample" compact /></p>
+          <p className="text-[12px] text-sub mt-2">Decisions are kept for this session.</p>
         </section>
       )}
 

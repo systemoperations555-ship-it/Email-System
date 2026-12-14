@@ -18,7 +18,7 @@ SNAPSHOT = Path(__file__).resolve().parents[2] / "frontend" / "src" / "data" / "
 
 def snapshot() -> list[dict[str, Any]]:
     # Defaults only: the snapshot must not depend on anyone's local .env.
-    return describe(Settings(_env_file=None))  # type: ignore[call-arg]
+    return describe(Settings(_env_file=None), include_uploaded=False)  # type: ignore[call-arg]
 
 
 def render() -> str:

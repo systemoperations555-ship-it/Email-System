@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import agents, ai, health
+from app.api import agents, ai, health, integrations
 from app.settings import get_settings
 
 
@@ -16,12 +16,13 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=settings.ADMIN_APP_ORIGINS,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Content-Type", "X-CSRF-Token"],
     )
     app.include_router(health.router)
     app.include_router(ai.router)
     app.include_router(agents.router)
+    app.include_router(integrations.router)
     return app
 
 

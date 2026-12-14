@@ -1,5 +1,5 @@
 import React from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { ArrowUp, ChevronRight, Sparkles } from "lucide-react";
 
 const prefersReducedMotion = () =>
@@ -199,41 +199,3 @@ export function NeedChips({ needs = [], title = "Needs you today", className = "
 /* Brain hero: greeting, ask the Brain, and what needs you right now.  */
 /* Without onAsk it routes the question to /brain?q=.                   */
 /* ------------------------------------------------------------------ */
-export function BrainHero({ name = "Ian", snapshot, needs = [], actions, onAsk, sub, placeholder, className = "mb-8" }) {
-  const navigate = useNavigate();
-  const [q, setQ] = React.useState("");
-  const submit = (text) => {
-    const query = String(text ?? "").trim();
-    if (onAsk) {
-      if (query) { onAsk(query); setQ(""); }
-      return;
-    }
-    navigate(query ? `/brain?q=${encodeURIComponent(query)}` : "/brain");
-  };
-  return (
-    <section className={`hero-glass ${className}`} aria-labelledby="hero-title">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex items-center gap-4 min-w-0">
-          <BrainOrb size={60} />
-          <div className="min-w-0">
-            <h1 id="hero-title" className="hero-title">
-              {greeting()}, {name}.
-            </h1>
-            <p className="text-[15px] text-sub mt-1">
-              {sub ?? <>Here is where F&amp;F stands. Snapshot {snapshot}.</>}
-            </p>
-          </div>
-        </div>
-        {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
-      </div>
-      <AskField
-        className="mt-6"
-        value={q}
-        onChange={setQ}
-        onSubmit={submit}
-        placeholder={placeholder ?? "Ask the Brain: which December event needs the most help?"}
-      />
-      <NeedChips needs={needs} className="mt-5" />
-    </section>
-  );
-}

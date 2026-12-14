@@ -16,225 +16,11 @@ import {
   Sparkles as SparklesIcon,
   UserPlus as UserPlusIcon,
 } from "lucide-react";
-import { Badge, EmptyState, KeyValues, PageHeader, ProvBadge, StatStrip } from "../../components/ui.jsx";
-import { aiStatusHint, draftReply, useAiStatus } from "../../lib/ai.js";
+import { Badge, EmptyState, KeyValues, PageHeader, StatStrip } from "../../components/ui.jsx";
 import { EMAIL_CAMPAIGNS, applyEventLink, useEventMap } from "../../lib/eventMap.js";
 import { xn } from "../../data/seed.js";
 import { Xi, ir, js, zb } from "../../lib/core.js";
 
-// Sample data (original classifier output).
-const _y = [{
-  id: "ib1",
-  lead: "l3",
-  channel: "Instantly",
-  mailbox: "jeff@foundersandfundersnetwork.com",
-  received: "9 min ago",
-  snippet: "This sounds great. Which VCs are presenting in Boston? We’re raising a $3M seed in Q1.",
-  intent: "Interested · asks about investors",
-  sentiment: "Positive",
-  entities: "Raising $3M seed · Q1",
-  draft: "Great to hear! The Boston lineup is being finalised — recent presenters include Underscore, Glasswing and F-Prime. Apply here so we can hold you a spot: luma.com/bosvcrp1210",
-  slaMins: 9,
-  owner: "reply",
-  confidence: 0.95
-}, {
-  id: "ib2",
-  lead: "l8",
-  channel: "Instantly",
-  mailbox: "ian@joinfoundersandfunders.com",
-  received: "22 min ago",
-  snippet: "Can’t make Dec 3 unfortunately, traveling. Keep me in mind for the next one!",
-  intent: "Not available · recycle",
-  sentiment: "Neutral",
-  entities: "Next SLC event",
-  draft: "Totally understand — I’ll make sure you get the first invite for Ski With a VC (Jan 22) and our next SLC Reverse Pitch.",
-  slaMins: 22,
-  owner: "followup",
-  confidence: 0.97
-}, {
-  id: "ib3",
-  lead: "l12",
-  channel: "Gmail",
-  mailbox: "patty@foundersnfunders.co",
-  received: "41 min ago",
-  snippet: "Not me — but my co-founder Sam handles fundraising, cc’ing him here.",
-  intent: "Referral",
-  sentiment: "Positive",
-  entities: "Referral: Sam (co-founder)",
-  draft: "Thanks so much! Hi Sam — we’d love to have you at our NYC Reverse Pitch on Dec 7…",
-  slaMins: 41,
-  owner: "reply",
-  confidence: 0.91
-}, {
-  id: "ib4",
-  lead: "l19",
-  channel: "LinkedIn",
-  mailbox: "Row · Ulinc acct 3",
-  received: "1 h ago",
-  snippet: "Registered! Still says pending though — is that normal?",
-  intent: "Registered · pending question",
-  sentiment: "Positive",
-  entities: "Luma status: pending",
-  draft: "Thanks for applying! Approvals go out within 24 hours — you’ll get an email from Luma as soon as you’re confirmed.",
-  slaMins: 60,
-  owner: "support",
-  confidence: 0.93
-}, {
-  id: "ib5",
-  lead: "l25",
-  channel: "Instantly",
-  mailbox: "adam@foundersandfundershq.com",
-  received: "1 h ago",
-  snippet: "Please remove me from your list.",
-  intent: "Unsubscribe",
-  sentiment: "Negative",
-  entities: "—",
-  draft: "(No reply. Added to global DNC; removed from all campaigns.)",
-  slaMins: 0,
-  owner: "guardian",
-  confidence: 0.99
-}, {
-  id: "ib6",
-  lead: "l31",
-  channel: "Instantly",
-  mailbox: "jeff@getfoundersandfunders.com",
-  received: "2 h ago",
-  snippet: "We’d actually love to sponsor one of these — who should I talk to?",
-  intent: "Sponsor inquiry",
-  sentiment: "Positive",
-  entities: "Company: Rally Ops",
-  draft: "Wonderful — looping in Patty, our Head of Partnerships, who’ll share options for January.",
-  slaMins: 120,
-  owner: "patty",
-  confidence: 0.9
-}, {
-  id: "ib7",
-  lead: "l40",
-  channel: "Gmail",
-  mailbox: "patty@founderfunders.co",
-  received: "3 h ago",
-  snippet: "Reconnect with me in January — heads down closing our round.",
-  intent: "Reconnect later",
-  sentiment: "Neutral",
-  entities: "Date: January 2027",
-  draft: "Good luck with the close! I’ll reach out the week of Jan 4 with our January events.",
-  slaMins: 180,
-  owner: "followup",
-  confidence: 0.96
-}, {
-  id: "ib8",
-  lead: "l45",
-  channel: "Instantly",
-  mailbox: "ian@foundersandfundersteam.com",
-  received: "4 h ago",
-  snippet: "Why do I keep getting these? Third email this week.",
-  intent: "Complaint · over-contact",
-  sentiment: "Negative",
-  entities: "3 touches / 5 days",
-  draft: "Sorry about that — you won’t hear from us again unless you ask. (Suppressed; incident logged for QA.)",
-  slaMins: 240,
-  owner: "support",
-  confidence: 0.94
-}];
-
-/*
-  Sample data (continued). Added so every inbox filter has at least one
-  realistic conversation. Same shape as _y, plus:
-    noReply   – we emailed and they never answered; snippet is our last sent line
-    weReplied – we already answered; ourReply holds what we sent
-    archived  – starts out archived
-  channel / mailbox stay in the data but are never rendered on this page.
-*/
-const SAMPLE_EXTRA = [{
-  id: "ib9",
-  lead: "l4",
-  channel: "Instantly",
-  mailbox: "ian@joinfoundersandfunders.com",
-  received: "35 min ago",
-  snippet: "Before I apply, can we hop on a 15-min call Thursday? I want to understand how the NYC Dec 7 format works for a pre-seed team.",
-  intent: "Meeting request · call before applying",
-  sentiment: "Positive",
-  entities: "Thursday · 15 min · NYC Dec 7",
-  draft: "Happy to, Leo. Here are three Thursday slots: 10:00, 12:30 or 3:00 ET. Pick one and I'll send an invite. Short version: 8 VCs pitch to founders, then open 1:1s. Pre-seed teams do well.",
-  slaMins: 35,
-  owner: "reply",
-  confidence: 0.94
-}, {
-  id: "ib10",
-  lead: "l16",
-  channel: "Instantly",
-  mailbox: "jeff@foundersandfundersnetwork.com",
-  received: "1 h ago",
-  snippet: "Just applied on Luma for Dec 7 and already got the approval email. See you there!",
-  intent: "Applied · approved",
-  sentiment: "Positive",
-  entities: "Luma status: approved · NYC Dec 7",
-  draft: "Amazing, Mateo. You're all set for Dec 7. Doors open at 5:30 pm; bring a one-line description of what you're building for the 1:1s.",
-  slaMins: 60,
-  owner: "reply",
-  confidence: 0.98
-}, {
-  id: "ib14",
-  lead: "l22",
-  channel: "Instantly",
-  mailbox: "adam@foundersandfundershq.com",
-  received: "2 h ago",
-  snippet: "Is there a fee to attend the SLC Reverse Pitch on Dec 3? Would love to come if it's free for founders.",
-  intent: "Interested · asks about cost",
-  sentiment: "Positive",
-  entities: "SLC Dec 3 · pricing question",
-  draft: "No fee for founders, Theo. Apply here and we'll review within 24 hours: luma.com/slcvcrp1203",
-  ourReply: "No fee for founders, Theo. Apply here and we'll review within 24 hours: luma.com/slcvcrp1203",
-  weReplied: true,
-  slaMins: 120,
-  owner: "reply",
-  confidence: 0.96
-}, {
-  id: "ib15",
-  lead: "l17",
-  channel: "Instantly",
-  mailbox: "jeff@getfoundersandfunders.com",
-  received: "1 d ago",
-  snippet: "I'm out of office until Dec 15 with limited email access. I'll respond when I'm back.",
-  intent: "Out of office",
-  sentiment: "Neutral",
-  entities: "Back: Dec 15",
-  draft: "(No reply needed. Sequence paused until Dec 15.)",
-  archived: true,
-  slaMins: 0,
-  owner: "followup",
-  confidence: 0.99
-}, {
-  id: "ib12",
-  lead: "l14",
-  channel: "Instantly",
-  mailbox: "ian@foundersandfundersteam.com",
-  received: "4 d ago",
-  snippet: "Quick nudge, Owen: 14 founder seats left for our NYC VC Reverse Pitch on Dec 7. Want me to hold one for you?",
-  intent: "No reply after 3 emails",
-  sentiment: "Neutral",
-  entities: "3 touches · last opened 2 d ago",
-  draft: "Last note from me, Owen. If Dec 7 doesn't work, just reply \"later\" and I'll send you the January dates instead.",
-  noReply: true,
-  slaMins: 0,
-  owner: "followup",
-  confidence: 0.9
-}, {
-  id: "ib13",
-  lead: "l24",
-  channel: "Instantly",
-  mailbox: "patty@foundersnfunders.co",
-  received: "6 d ago",
-  snippet: "Following up, Felix: 9 VCs are pitching to founders in Boston on Dec 10, including Underscore and Glasswing. Free for founders.",
-  intent: "No reply after 2 emails",
-  sentiment: "Neutral",
-  entities: "2 touches · no opens",
-  draft: "Hi Felix, trying a different angle: is someone else at Kitebase leading the raise? Happy to send the Boston Dec 10 invite their way.",
-  noReply: true,
-  slaMins: 0,
-  owner: "followup",
-  confidence: 0.88
-}];
 
 /* ---------------------------------------------------------------- */
 /* Categories                                                        */
@@ -284,15 +70,22 @@ const agoMins = (received = "") => {
   return Number(m[1]) * ({ min: 1, h: 60, d: 1440 })[m[2]];
 };
 
-// Email conversations only: LinkedIn replies live in LinkedIn → Replies.
-export const CONVERSATIONS = [..._y.filter((m) => m.channel !== "LinkedIn"), ...SAMPLE_EXTRA]
+/*
+  Email replies, newest first. Empty until replies sync from Instantly.
+  Fields: id, lead, intent, snippet, received ("5 min", "2 h", "1 d"), draft, campaign, plus
+    noReply   – we emailed and they never answered
+    weReplied – we already answered; ourReply holds what we sent
+    archived  – archived
+*/
+const REPLIES = [];
+export const CONVERSATIONS = REPLIES
   .map((m, i) => ({ m, i }))
   .sort((a, b) => agoMins(a.m.received) - agoMins(b.m.received) || a.i - b.i)
   .map(({ m }) => m);
 
 const initials = (name = "") => name.split(/\s+/).map((w) => w[0]).filter(Boolean).join("").slice(0, 2).toUpperCase();
-/* The campaign a reply came from decides which event link it may carry (Event Map).
-   Sample data: taken from the conversation, else the campaign that invites to the lead's event. */
+/* The campaign a reply came from decides which event link it may carry (Event Map):
+   taken from the conversation, else the campaign that invites to the lead's event. */
 const campaignFor = (m, person) =>
   m.campaign ??
   (EMAIL_CAMPAIGNS.find((c) => c.channel === "Instantly" && person?.event && c.event === person.event) ??
@@ -474,10 +267,7 @@ function OutreachInboxPage() {
   const [selectedId, setSelectedId] = React.useState(CONVERSATIONS[0]?.id ?? null);
   const [store, setStore] = React.useState(loadStore);
   const [drafts, setDrafts] = React.useState({});
-  const ai = useAiStatus();
   const { map: eventMap } = useEventMap();
-  const [aiBusy, setAiBusy] = React.useState(null);
-  const [aiNote, setAiNote] = React.useState({});
   // A conversation that a manual change moved out of the current filter stays
   // visible (with a note) until another conversation or filter is picked.
   const [pinned, setPinned] = React.useState(null);
@@ -570,31 +360,6 @@ function OutreachInboxPage() {
     keepInView(c, { ...c, replied: true }, "Reply sent");
   };
 
-  // Ask Claude (backend, Agent SDK) for a fresh draft. It only fills the text box: a person still approves.
-  const redraft = async (c) => {
-    setAiBusy(c.id);
-    setAiNote((n) => ({ ...n, [c.id]: null }));
-    try {
-      const r = await draftReply({
-        inbound_text: c.snippet,
-        lead_name: c.person?.name,
-        company: c.person?.company,
-        intent: c.intent,
-        campaign: campaignName(c.campaignId) ?? undefined,
-        event: c.entities,
-        current_draft: drafts[c.id] ?? c.draft,
-      });
-      // Claude writes [EVENT LINK]; the link itself comes only from the confirmed Event Map row.
-      const filled = applyEventLink(r.text, c.campaignId, eventMap);
-      setDrafts((d) => ({ ...d, [c.id]: filled.text }));
-      setAiNote((n) => ({ ...n, [c.id]: { ok: true, text: `Drafted by Claude (${r.model}). Review before sending.` } }));
-    } catch (e) {
-      setAiNote((n) => ({ ...n, [c.id]: { ok: false, text: e.message } }));
-    } finally {
-      setAiBusy(null);
-    }
-  };
-
   const openLead = () => lead?.id && openRecord({ kind: "person", id: lead.id, label: lead.name });
   const leadContext = lead?.id && [
     ["Stage", lead.stage],
@@ -612,7 +377,6 @@ function OutreachInboxPage() {
     <React.Fragment>
       <PageHeader title="Inbox" sub="Every reply to your email outreach, sorted by intent, with a drafted response ready to review." />
       <StatStrip
-        prov="sample"
         items={[
           { label: "All emails", value: allCount },
           { label: "Needs reply", value: needsReplyCount, tone: needsReplyCount ? "warn" : undefined },
@@ -752,7 +516,6 @@ function OutreachInboxPage() {
                     </span>
                     {msg.replied && <Badge tone="good">Replied</Badge>}
                     {msg.archived && <Badge>Archived</Badge>}
-                    <ProvBadge prov="sample" />
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -853,22 +616,7 @@ function OutreachInboxPage() {
                     <Link to="/outreach/event-map" className="font-medium underline">Open Event Map</Link>
                   </p>
                 )}
-                {aiNote[msg.id] && (
-                  <p className={clsx("mt-2 text-xs", aiNote[msg.id].ok ? "text-sub" : "text-danger")} role="status">{aiNote[msg.id].text}</p>
-                )}
                 <div className="mt-3 flex flex-wrap justify-end gap-2">
-                  {!msg.replied && (
-                    <button
-                      type="button"
-                      className="btn mr-auto"
-                      onClick={() => redraft(msg)}
-                      disabled={ai.state !== "ready" || aiBusy === msg.id}
-                      title={aiStatusHint(ai)}
-                    >
-                      <SparklesIcon size={14} />
-                      {aiBusy === msg.id ? "Drafting…" : "Draft with Claude"}
-                    </button>
-                  )}
                   <button type="button" className="btn">Snooze</button>
                   <button type="button" className="btn">Assign</button>
                   <button type="button" className="btn-primary" disabled={msg.replied || linkCheck?.blocked} onClick={() => send(msg)}>

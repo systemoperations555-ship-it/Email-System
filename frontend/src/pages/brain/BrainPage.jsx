@@ -4,15 +4,14 @@ import { CornerDownRight as CornerDownRightIcon, RotateCcw as RotateCcwIcon, Spa
 import { _Component14 as RefChip } from "../../components/shared.jsx";
 import { PageHeader, ProvBadge } from "../../components/ui.jsx";
 import { AskField, BrainOrb, NeedChips, greeting } from "../../components/fx.jsx";
-import { He, _v, cP, wa } from "../../data/seed.js";
+import { He, _v, cP } from "../../data/seed.js";
 import { Pg, _D } from "../../lib/core.js";
 import { aiStatusHint, askBrain, useAiStatus } from "../../lib/ai.js";
 import { CONVERSATIONS } from "../outreach/OutreachInboxPage.jsx";
-import { EMAIL_AGENTS, awaitingApproval } from "../home/HomePage.jsx";
+import { awaitingApproval } from "../home/HomePage.jsx";
 
-/* Email-only Brain: questions about cold email are answered from email data; anything else falls back to the general Brain. */
+/* Email-only Brain: answers come from Claude through the backend, with the live email numbers as context. */
 const EMAIL_CAMPAIGNS = _v.filter((c) => ["Instantly", "Team email"].includes(c.channel));
-const pct = (n, d) => (d ? `${(n / d * 100).toFixed(1)}%` : "—");
 const SUGGESTIONS = [
   "How is cold email doing?",
   "Which campaign is performing best?",
@@ -22,77 +21,17 @@ const SUGGESTIONS = [
   "What needs my approval?",
 ];
 
-function emailAnswer(text, followUps) {
-  const t = text.toLowerCase();
-  const base = { refs: [], followups: SUGGESTIONS.filter((x) => x.toLowerCase() !== t).slice(0, 3) };
-  const sorted = [...EMAIL_CAMPAIGNS].filter((c) => c.sent).sort((a, b) => b.positive / b.sent - a.positive / a.sent);
-  if (/best|worst|campaign|perform/.test(t)) {
-    return { ...base, title: "Campaigns ranked by positive reply rate", actions: [{ to: "/", label: "Open campaigns" }], blocks: [
-      { type: "p", text: `${sorted[0]?.name} leads with ${pct(sorted[0]?.positive, sorted[0]?.sent)} positive replies. ${sorted.at(-1)?.name} is last at ${pct(sorted.at(-1)?.positive, sorted.at(-1)?.sent)}.` },
-      { type: "list", items: sorted.map((c) => ({ text: `${c.name}: ${c.sent.toLocaleString()} sent, ${pct(c.replies, c.sent)} replies, ${c.positive} positive, ${c.registrations ?? 0} registrations (${c.status})`, prov: c.prov })) },
-    ] };
-  }
-  if (/bounce|deliverab|spam|inbox health|domain/.test(t)) {
-    const risky = EMAIL_CAMPAIGNS.filter((c) => c.sent && c.bounces / c.sent > 0.02);
-    return { ...base, title: risky.length ? `${risky.length} campaigns are over 2% bounce` : "Deliverability is healthy", actions: [{ to: "/outreach/sequences?tab=deliverability", label: "Open deliverability" }], blocks: [
-      { type: "metrics", items: [{ label: "Overall bounce rate", value: pct(He.bounces, He.sent), prov: "live" }, { label: "Bounced", value: He.bounces.toLocaleString(), prov: "live" }, { label: "Campaigns over 2%", value: String(risky.length), prov: "sample" }] },
-      { type: "list", items: risky.length ? risky.map((c) => ({ text: `${c.name}: ${pct(c.bounces, c.sent)} bounce. Verify the remaining leads before the next step.`, prov: c.prov })) : [{ text: "Every campaign is under the 2% bounce limit." }] },
-    ] };
-  }
-  if (/repl|interest|inbox|lead/.test(t)) {
-    const open = CONVERSATIONS.filter((c) => !c.archived && !c.noReply);
-    const hot = open.filter((c) => c.sentiment === "Positive");
-    return { ...base, title: `${hot.length} positive replies in the inbox`, actions: [{ to: "/outreach/inbox", label: "Open inbox" }], blocks: [
-      { type: "metrics", items: [{ label: "Human replies", value: String(He.replies), prov: "live" }, { label: "Interested", value: String(He.interested), prov: "live" }, { label: "Meetings", value: String(He.meetings), prov: "live" }] },
-      { type: "list", items: hot.slice(0, 6).map((c) => ({ text: `${c.intent} (${c.received}): “${c.snippet}”`, prov: "sample" })) },
-    ] };
-  }
-  if (/follow/.test(t)) {
-    const due = followUps.filter((f) => isFollowUpDue(f));
-    return { ...base, title: `${due.length} follow-ups are due`, actions: [{ to: "/outreach/follow-ups", label: "Open follow-ups" }], blocks: [
-      { type: "list", items: due.slice(0, 8).map((f) => ({ text: `${f.lead} (${f.campaign}): ${f.action}` })) },
-    ] };
-  }
-  if (/approv|attention|decision|need/.test(t)) {
-    const drafts = CONVERSATIONS.filter(awaitingApproval);
-    return { ...base, title: `${drafts.length} reply drafts need your approval`, actions: [{ to: "/dashboard/approvals", label: "Open Approval Center" }], blocks: [
-      { type: "list", items: drafts.slice(0, 6).map((c) => ({ text: `${c.intent}: “${c.draft}”` })) },
-    ] };
-  }
-  if (/agent/.test(t)) {
-    const acts = wa.filter((a) => EMAIL_AGENTS.has(a.agent));
-    return { ...base, title: "What the email agents did today", actions: [{ to: "/agents/activity", label: "Open agent activity" }], blocks: [
-      { type: "list", items: acts.map((a) => ({ text: `${a.at} · ${a.action} (${a.state})` })) },
-    ] };
-  }
-  if (/overview|how is|doing|summary|email|status/.test(t)) {
-    return { ...base, title: `Cold email at a glance (${He.window})`, actions: [{ to: "/analytics", label: "Open analytics" }], blocks: [
-      { type: "metrics", items: [
-        { label: "Emails sent", value: He.sent.toLocaleString(), prov: "live" },
-        { label: "Reply rate", value: pct(He.replies, He.contacted), prov: "live" },
-        { label: "Interested", value: String(He.interested), prov: "live" },
-        { label: "Meetings", value: String(He.meetings), prov: "live" },
-        { label: "Bounce rate", value: pct(He.bounces, He.sent), prov: "live" },
-        { label: "Active campaigns", value: String(EMAIL_CAMPAIGNS.filter((c) => c.status === "Active").length), prov: "sample" },
-      ] },
-      { type: "p", text: `Best campaign: ${sorted[0]?.name} (${pct(sorted[0]?.positive, sorted[0]?.sent)} positive). Deliverability is ${He.bounces / He.sent < 0.02 ? "under" : "over"} the 2% bounce limit overall.` },
-    ] };
-  }
-  return null;
-}
-
 /* Same rule the Overview uses for "follow-ups due": not completed, and due within 24 h or flagged. */
 const isFollowUpDue = (item, now = Date.now()) =>
   item.status !== "completed" && (new Date(item.nextAt).getTime() <= now + 86400000 || item.status === "needs_attention");
 
-/** One Brain answer: title, paragraphs / metrics / bullet blocks, sources, actions and follow-ups. */
 /* What Claude may use to answer: the same email data this page shows. */
 function brainContext(followUps) {
   const campaigns = EMAIL_CAMPAIGNS.map((c) => `- ${c.name} (${c.channel}, ${c.status}): ${c.leads ?? 0} leads, ${c.sent ?? 0} sent, ${c.replies ?? 0} replies, ${c.positive ?? 0} positive, ${c.bounces ?? 0} bounces, ${c.registrations ?? 0} registrations`);
   const replies = CONVERSATIONS.filter((c) => !c.archived && !c.noReply).map((c) => `- ${c.intent} (${c.received}): "${c.snippet}"${c.weReplied ? " [we replied]" : " [awaiting reply]"}`);
   const due = followUps.filter((f) => f.status !== "completed").slice(0, 15).map((f) => `- ${f.lead} (${f.campaign}): ${f.action} by ${f.nextAt}`);
   return [
-    `Snapshot ${cP}. Instantly totals ${He.window}: ${He.sent} sent, ${He.contacted} contacted, ${He.replies} human replies, ${He.interested} interested, ${He.bounces} bounces, ${He.meetings} meetings.`,
+    `Today is ${cP}. Instantly totals: ${He.sent} sent, ${He.contacted} contacted, ${He.replies} human replies, ${He.interested} interested, ${He.bounces} bounces, ${He.meetings} meetings.`,
     "Campaigns:", ...campaigns, "Inbox replies:", ...replies, "Open follow-ups:", ...due,
   ].join("\n");
 }
@@ -184,7 +123,7 @@ function BrainPage() {
     setMessages((m) => [...m, { role: "user", text }]);
     setThinking(true);
     setDraft("");
-    const local = () => emailAnswer(text, followUpItems) ?? _D(text);
+    const local = () => _D(text);
     let answer;
     if (ai.state === "ready") {
       try {
@@ -192,7 +131,7 @@ function BrainPage() {
         answer = claudeAnswer(r.text, r.model);
       } catch (e) {
         const fallback = local();
-        answer = { ...fallback, blocks: [{ type: "p", text: `Claude could not answer (${e.message}). Showing the built-in answer.` }, ...fallback.blocks] };
+        answer = { ...fallback, title: "Claude could not answer", blocks: [{ type: "p", text: e.message }] };
       }
     } else {
       await new Promise((r) => setTimeout(r, 450));

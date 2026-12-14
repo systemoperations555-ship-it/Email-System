@@ -1,24 +1,9 @@
 import React from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import clsx from "clsx";
-import { ArrowLeft as ArrowLeftIcon, CircleCheck as CircleCheckIcon, Info as InfoIcon, CloudUpload as CloudUploadIcon, ExternalLink as ExternalLinkIcon, LoaderCircle as LoaderCircleIcon, Plus as PlusIcon, Rocket as RocketIcon, Save as SaveIcon, Trash2 as Trash2Icon, TriangleAlert as TriangleAlertIcon } from "lucide-react";
+import { ArrowLeft as ArrowLeftIcon, CircleCheck as CircleCheckIcon, Info as InfoIcon, LoaderCircle as LoaderCircleIcon, Plus as PlusIcon, Save as SaveIcon, Trash2 as Trash2Icon, TriangleAlert as TriangleAlertIcon } from "lucide-react";
 import { Badge, ConfirmDialog, EmptyState, FormField, KeyValues, Panel, Tabs } from "../../components/ui.jsx";
-import { lc } from "../../data/seed.js";
-import { Eg, Jx, K0, LL, Og, Xl, b0, el, q0, qu } from "../../lib/core.js";
-
-async function LSe(e) {
-  var a;
-  const t = await Xl(lc, "activate_campaign", {
-    id: e
-  });
-  const n = typeof t == "string" ? t : JSON.stringify(t);
-  const r = t && (t.url || t.link || t.launch_url) || ((a = n.match(/https:\/\/[^\s"']+/)) == null ? undefined : a[0]);
-  if (r && /^https:\/\//.test(r)) {
-    return r;
-  } else {
-    return null;
-  }
-}
+import { Jx, K0, Og, b0, el, qu } from "../../lib/core.js";
 
 const $Se = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -44,7 +29,6 @@ function CampaignDetailPage() {
   const [p, h] = React.useState(null);
   const [v, m] = React.useState(null);
   const [y, x] = React.useState(null);
-  const [b, g] = React.useState(false);
   const [w, k] = React.useState(null);
   React.useEffect(() => {
     let P = true;
@@ -58,7 +42,6 @@ function CampaignDetailPage() {
         }
       }
     })();
-    Eg(lc, "create_campaign").then(g);
     return () => {
       P = false;
     };
@@ -100,72 +83,6 @@ function CampaignDetailPage() {
     }
     h(null);
   };
-  const T = async () => {
-    x(null);
-    h("Saving before pushing…");
-    try {
-      await b0(n);
-      const P = await LL(n, a, {
-        skipIfInWorkspace: true
-      }, Y => h(Y));
-      r({
-        ...n,
-        status: "in_instantly",
-        instantly: {
-          id: P.id,
-          state: "pushed",
-          leadsAdded: P.added,
-          at: new Date().toISOString()
-        }
-      });
-      m({
-        tone: "good",
-        text: `Created as a Draft campaign in Instantly with ${P.added} contacts. It will not send until you launch it.`
-      });
-    } catch (P) {
-      m({
-        tone: "bad",
-        text: q0(P, "Instantly")
-      });
-    }
-    h(null);
-  };
-  const E = async () => {
-    var P;
-    x(null);
-    if ((P = n.instantly) != null && !!P.id) {
-      h("Getting the Instantly launch page…");
-      try {
-        const Y = await LSe(n.instantly.id);
-        if (Y) {
-          k(Y);
-          await b0({
-            ...n,
-            status: "launch_opened",
-            instantly: {
-              ...n.instantly,
-              launchUrl: Y
-            }
-          });
-          m({
-            tone: "good",
-            text: "Open the Instantly page below and press Launch there. Instantly sends nothing until you do."
-          });
-        } else {
-          m({
-            tone: "bad",
-            text: "Instantly did not return a launch page. Open the campaign in Instantly to launch it."
-          });
-        }
-      } catch (Y) {
-        m({
-          tone: "bad",
-          text: q0(Y, "Instantly")
-        });
-      }
-      h(null);
-    }
-  };
   const A = async () => {
     x(null);
     h("Deleting draft…");
@@ -178,8 +95,6 @@ function CampaignDetailPage() {
   };
   const setSchedule = (patch) => S({ schedule: { ...n.schedule, ...patch } });
   const setSettings = (patch) => S({ settings: { ...n.settings, ...patch } });
-  const failed = ((O = n.instantly) == null ? undefined : O.state) === "push_failed" || ((L = n.instantly) == null ? undefined : L.state) === "leads_partial";
-  const pushed = (K = n.instantly) != null && !!K.id;
   const subHead = "text-[13px] font-semibold text-ink";
   return <React.Fragment>
     <Link to="/" className="mb-3 inline-flex items-center gap-1 text-sm text-sub hover:text-ink"><ArrowLeftIcon size={14} />Campaigns</Link>
@@ -189,22 +104,20 @@ function CampaignDetailPage() {
           name: P.target.value
         })} className="h-title w-full max-w-2xl rounded-lg border border-transparent bg-transparent px-1 -mx-1 outline-none hover:border-line focus:border-accent/60" />
         <div className="mt-2 flex flex-wrap items-center gap-2">
-          <Badge tone={failed ? "bad" : "warn"}>{Jx(n)}</Badge>
+          <Badge tone="warn">{Jx(n)}</Badge>
           <span className="text-[13px] text-sub">{n.contactCount} contacts · {n.steps.length} emails · {n.source === "assistant" ? "made with the AI assistant" : "manual"}</span>
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <button className="icon-btn !h-9 !w-9" aria-label="Delete draft" title="Delete draft" onClick={() => x("delete")}><Trash2Icon size={15} /></button>
         <button className="btn" onClick={j} disabled={!d || !!p}><SaveIcon size={14} />{d ? "Save changes" : "Saved"}</button>
-        {pushed ? <button className="btn-primary" onClick={() => x("launch")} disabled={!!p}><RocketIcon size={14} />Launch…</button> : <button className="btn-primary" onClick={() => x("push")} disabled={!b || !!p} title={b ? "" : "Instantly is not connected here"}><CloudUploadIcon size={14} />Push to Instantly</button>}
       </div>
     </div>
-    {(p || v || w || !b && !pushed) && <div className="mb-5 space-y-2">
+    <div className="mb-5 space-y-2">
       {p && <div className="flex items-center gap-2 rounded-xl bg-muted px-4 py-2.5 text-sm text-sub" role="status"><LoaderCircleIcon size={15} className="animate-spin" />{p}</div>}
-      {v && <div className={clsx("flex gap-2 rounded-xl px-4 py-2.5 text-sm", v.tone === "good" ? "bg-success-soft" : "bg-danger-soft")} role="status">{v.tone === "good" ? <CircleCheckIcon size={15} className="mt-0.5 shrink-0 text-success" /> : <TriangleAlertIcon size={15} className="mt-0.5 shrink-0 text-danger" />}<span className="min-w-0 flex-1">{v.text}</span>{w && <a href={w} target="_blank" rel="noreferrer" className="btn-primary h-8 shrink-0 !py-0"><ExternalLinkIcon size={14} />Open Instantly to launch</a>}</div>}
-      {w && !v && <a href={w} target="_blank" rel="noreferrer" className="btn-primary"><ExternalLinkIcon size={14} />Open Instantly to launch</a>}
-      {!b && !pushed && <p className="flex items-center gap-1.5 text-xs text-sub"><InfoIcon size={12} className="shrink-0" />Instantly isn't connected for you here. Connect it in claude.ai Settings → Connectors to push this draft.</p>}
-    </div>}
+      {v && <div className={clsx("flex gap-2 rounded-xl px-4 py-2.5 text-sm", v.tone === "good" ? "bg-success-soft" : "bg-danger-soft")} role="status">{v.tone === "good" ? <CircleCheckIcon size={15} className="mt-0.5 shrink-0 text-success" /> : <TriangleAlertIcon size={15} className="mt-0.5 shrink-0 text-danger" />}{v.text}</div>}
+      <p className="flex items-center gap-1.5 text-xs text-sub"><InfoIcon size={12} className="shrink-0" />Drafts are saved for your team. Sending them to Instantly is not connected yet.</p>
+    </div>
     <Tabs tabs={[{
       id: "overview",
       label: "Overview"
@@ -304,9 +217,7 @@ function CampaignDetailPage() {
       })} className="input" /></FormField></div>
     </Panel>}
 
-    {y === "push" && <ConfirmDialog title="Create this draft in Instantly?" body={<React.Fragment><p>Instantly gets a new campaign named “{n.name}” with {n.steps.length} emails and {a.length} contacts.</p><p>It is created as a <b>Draft</b>. Nothing sends until you launch it in Instantly.</p></React.Fragment>} confirm="Create Instantly draft" onConfirm={T} onCancel={() => x(null)} />}
-    {y === "launch" && <ConfirmDialog title="Launch this campaign?" body={<React.Fragment><p>This opens Instantly's launch page for “{n.name}”. Real emails go out to {((H = n.instantly) == null ? undefined : H.leadsAdded) ?? a.length} contacts once you press Launch there.</p><p>Check the sequence, schedule and sending inboxes first.</p></React.Fragment>} confirm="Open launch page" onConfirm={E} onCancel={() => x(null)} />}
-    {y === "delete" && <ConfirmDialog danger={true} title="Delete this draft?" body={<p>The draft and its {a.length} contacts are removed from the dashboard.{(re = n.instantly) != null && re.id ? " The Instantly campaign is not deleted." : ""}</p>} confirm="Delete draft" onConfirm={A} onCancel={() => x(null)} />}
+    {y === "delete" && <ConfirmDialog danger={true} title="Delete this draft?" body={<p>The draft and its {a.length} contacts are removed from the dashboard.</p>} confirm="Delete draft" onConfirm={A} onCancel={() => x(null)} />}
   </React.Fragment>;
 }
 

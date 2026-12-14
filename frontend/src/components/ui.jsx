@@ -9,38 +9,9 @@ import { Link } from "react-router-dom";
 import clsx from "clsx";
 import { ArrowDownRight, ArrowUpRight, ChevronRight, X } from "lucide-react";
 import { Ticker } from "./fx.jsx";
-import {
-  _Component19 as LegacyPanel,
-  _Component20 as LegacyStatCard,
-  _Component9 as Badge,
-  _Component3 as ProvBadge,
-  Je as PageHeader,
-  _Component35 as Tabs,
-  Ft as StatStrip,
-  Td as ScoreBadge,
-  _Component48 as DataTable,
-  Tr as FilterBar,
-  Ve as Field,
-  _a as Segmented,
-  Cc as SearchInput,
-  Zt as Select,
-  Cr as EmptyState,
-  Br as ConfirmDialog,
-  _Component43 as FormField,
-  _Component45 as SettingRow,
-  _Component47 as Switch,
-  Pv as HealthRing,
-  _Component15 as ProgressBar,
-  Ss as SimpleTable,
-  Fs as SlideOver,
-  Mv as DateInput,
-} from "./shared.jsx";
+import { _Component9 as Badge, _Component3 as ProvBadge, Je as PageHeader, _Component35 as Tabs, Ft as StatStrip, Td as ScoreBadge, _Component48 as DataTable, Tr as FilterBar, Ve as Field, _a as Segmented, Zt as Select, Cr as EmptyState, Br as ConfirmDialog, _Component43 as FormField, _Component45 as SettingRow, _Component47 as Switch, _Component15 as ProgressBar, Ss as SimpleTable, Mv as DateInput } from "./shared.jsx";
 
-export {
-  Badge, ProvBadge, PageHeader, Tabs, StatStrip, ScoreBadge, DataTable, FilterBar, Field, Segmented,
-  SearchInput, Select, EmptyState, ConfirmDialog, FormField, SettingRow, Switch, HealthRing, ProgressBar,
-  SimpleTable, SlideOver, LegacyPanel, LegacyStatCard, DateInput,
-};
+export { Badge, ProvBadge, PageHeader, Tabs, StatStrip, ScoreBadge, DataTable, FilterBar, Field, Segmented, Select, EmptyState, ConfirmDialog, FormField, SettingRow, Switch, ProgressBar, SimpleTable, DateInput };
 
 /* ---------------------------------------------------------------- */
 /* Layout                                                            */
@@ -186,9 +157,6 @@ export function ScoreRing({ score, max = 10, size = 64, label = "Score", stroke 
     </span>
   );
 }
-
-/** Convert a 0–100 score to 0–10 with one decimal. */
-export const toTen = (score100) => (score100 == null ? null : Math.round(score100) / 10);
 
 /* ---------------------------------------------------------------- */
 /* Alerts                                                            */

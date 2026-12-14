@@ -1,5 +1,5 @@
 /*
-  Client for the backend's Claude endpoints (backend/app/api/ai.py, Claude Agent SDK).
+  Client for the backend's Ask the Brain endpoint (backend/app/api/ai.py, Claude Agent SDK).
   The browser never holds an API key: requests go to /api, which Vite proxies to the backend in dev.
   Every call only returns text. Nothing here sends email.
 */
@@ -39,5 +39,4 @@ export const aiStatusHint = (s) =>
       : s.state === "offline" ? "Start the backend to use Claude (see README)"
         : "Checking Claude…";
 
-export const draftReply = (body) => post("/api/ai/draft-reply", body);
 export const askBrain = (question, context) => post("/api/ai/ask", { question, context });

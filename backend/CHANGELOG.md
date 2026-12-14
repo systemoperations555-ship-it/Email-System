@@ -1,5 +1,16 @@
 # Changelog
 
+## Orchestrator supervision, custom integrations, Reply Drafter removed (2026-12-14)
+
+- The Orchestrator now supervises the team: `set_specialist_access` (narrows a specialist's own tools for one
+  job, never adds one), `check_specialist_result`, `get_error_reports` and `report_to_admin`. New skill
+  `team-supervision`; prompt and `orchestration-playbook` updated.
+- Every specialist has `report_problem` (new access level `report`), which goes to the Orchestrator only.
+- Removed the Reply Drafter assistant and `POST /api/ai/draft-reply`; the Inbox no longer has "Draft with Claude".
+- `GET/POST /api/integrations/custom`, `DELETE /api/integrations/custom/{id}`: third-party integrations stored in
+  `integrations/custom.json` with the name of their key variable only; status is a boolean.
+- Removed the Permissions & Access settings page.
+
 ## Agent setup: skills, tools and tasks per agent (2026-12-09)
 
 - `agents/registry.py` now defines all seven agents (Orchestrator, Inbox Manager, Reply Agent, Follow-up Agent,

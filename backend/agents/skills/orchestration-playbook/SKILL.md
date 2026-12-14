@@ -13,8 +13,8 @@ description: Which specialist handles which task, in what order, and how to writ
 
 ## Order for an inbound reply
 1. Read `get_task_context()`.
-2. Delegate to the Inbox Manager.
-3. Read its route. `reply_agent` → delegate to the Reply Agent. `human` → `request_human` with the assignee it named. `none` → finish with `no_action`.
+2. Set the Inbox Manager's access, then delegate to it.
+3. Check its result. Read its route. `reply_agent` → delegate to the Reply Agent. `human` → `request_human` with the assignee it named. `none` → finish with `no_action`.
 
 ## Writing instructions
 - One short paragraph. Say what happened, what you need back, and anything the specialist should watch for.
@@ -23,5 +23,6 @@ description: Which specialist handles which task, in what order, and how to writ
 - Do not tell a specialist what to write to the lead. Tell it what the lead needs.
 
 ## Checking results
+- Check every result with `check_specialist_result` before using it (see `team-supervision`).
 - If a specialist reports a failed check, an escalation or low confidence, do not retry with a different wording. Send it to a person.
-- If a delegation is refused by policy, accept it. Finish with `sent_to_human` or `no_action`.
+- If a delegation is refused by policy, accept it. Finish with `sent_to_human` or `no_action`, and report it to the admin.
