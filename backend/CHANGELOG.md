@@ -1,5 +1,13 @@
 # Changelog
 
+## Skill editing (2026-12-14)
+
+- `PUT /api/skills/{name}` changes a skill's description and instructions, with the same checks as uploads.
+  Built-in skills keep their Git copy; the edit is saved to `agents/skill_edits/<name>/SKILL.md` and used
+  from the next run (saving the original text again removes it). Uploaded skills are rewritten in place.
+- `DELETE /api/skills/{name}/edit` puts a built-in skill back to its Git text.
+- Skills now report `edited`. The frontend snapshot ignores local edits, like local uploads.
+
 ## Cleanup (2026-12-14)
 
 - Removed empty placeholder packages (`app/admin`, `clients`, `core`, `db/repositories`, `orchestrator`, `queue`,

@@ -233,7 +233,11 @@ export function Drawer({ open, onClose, title, sub, header, children, footer, wi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  const close = React.useCallback(() => onClose?.(), [onClose]);
+  // The latest onClose, kept in a ref: a parent that passes a new function on every render must not
+  // re-run the effect below, or focus jumps back to the panel after each keystroke in a field.
+  const onCloseRef = React.useRef(onClose);
+  onCloseRef.current = onClose;
+  const close = React.useCallback(() => onCloseRef.current?.(), []);
 
   React.useEffect(() => {
     if (!open) return undefined;

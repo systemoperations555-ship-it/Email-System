@@ -242,13 +242,18 @@
   background: rgb(var(--glass) / 0.72);
   backdrop-filter: blur(24px) saturate(170%);
   -webkit-backdrop-filter: blur(24px) saturate(170%);
-  transition: width 0.32s var(--spring);
+  transition: width 0.34s var(--spring);
   overflow: hidden;
 }
-.sidebar-shell.is-collapsed { width: 68px; }
+.sidebar-shell.is-collapsed { width: 64px; }
+
+/* The content keeps its full width and is clipped by the shell, so nothing reflows or
+   truncates mid-animation. Every icon sits on the same 32px centre line in both states. */
+.sidenav { width: 232px; }
+.sidenav-label { transition: opacity 0.18s ease 0.06s; white-space: nowrap; }
+.sidenav.is-collapsed .sidenav-label { opacity: 0; transition-delay: 0s; transition-duration: 0.12s; pointer-events: none; }
 
 .sidenav-brand { height: 60px; display: flex; align-items: center; padding: 0 16px; flex-shrink: 0; }
-.sidenav-brand.is-collapsed { justify-content: center; padding: 0; }
 .sidenav-logo {
   display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
   height: 32px; width: 32px; border-radius: 9px;
@@ -258,23 +263,31 @@
 }
 
 .sidenav-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 4px 10px 10px; }
-.sidenav-scroll.is-collapsed { padding: 4px 10px 10px; }
-.sidenav-divider { height: 1px; margin: 8px 6px; background: rgb(var(--line) / 0.7); }
+.sidenav-divider { height: 1px; margin: 8px 6px; background: rgb(var(--line) / 0.7); transition: width 0.34s var(--spring); width: calc(100% - 12px); }
+.sidenav.is-collapsed .sidenav-divider { width: 32px; }
 
-/* Expanded items: 10px nav padding + 12px item padding puts icons on the logo's centre line */
+/* Items: 10px nav padding + 13px item padding + 9px half icon = icon centre at 32px. */
 .sidenav-item {
   position: relative; width: 100%; display: flex; align-items: center; gap: 10px;
   height: 36px; padding: 0 10px 0 13px; border-radius: 9px;
-  font-size: 13.5px; color: rgb(var(--sub));
-  transition: background-color 0.15s ease, color 0.15s ease;
+  font-size: 13.5px; color: rgb(var(--sub)); overflow: hidden;
+  transition: background-color 0.15s ease, color 0.15s ease, width 0.34s var(--spring);
 }
-.sidenav-item:hover { color: rgb(var(--ink)); background: rgb(var(--muted) / 0.8); }
+.sidenav-item:hover, .sidenav-item:focus-visible { color: rgb(var(--ink)); background: rgb(var(--muted) / 0.8); }
 .sidenav-item .sidenav-icon { flex-shrink: 0; }
 .sidenav-item.is-group-active { color: rgb(var(--ink)); font-weight: 600; }
 .sidenav-item.is-group-active .sidenav-icon { color: rgb(var(--accent)); }
 .sidenav-item.is-active { color: rgb(var(--accent)); background: rgb(var(--accent) / 0.1); font-weight: 600; }
+.sidenav-item:active { transform: scale(0.97); }
+.sidenav.is-collapsed .sidenav-item { width: 44px; overflow: visible; }
+.sidenav.is-collapsed .sidenav-item.is-group-active { color: rgb(var(--accent)); background: rgb(var(--accent) / 0.12); }
 
+/* Sub-pages fold open and closed instead of popping in and out. */
+.sidenav-fold { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 0.3s var(--spring), opacity 0.2s ease; }
+.sidenav-fold.is-open { grid-template-rows: 1fr; opacity: 1; }
+.sidenav-fold > .sidenav-children { min-height: 0; overflow: hidden; }
 .sidenav-children { margin: 2px 0 6px; padding-left: 21px; }
+.sidenav-fold:not(.is-open) > .sidenav-children { margin: 0; }
 .sidenav-child {
   display: flex; align-items: center; gap: 9px; height: 32px; padding: 0 10px 0 19px;
   border-radius: 8px; font-size: 13px; color: rgb(var(--sub));
@@ -283,21 +296,16 @@
 .sidenav-child:hover { color: rgb(var(--ink)); background: rgb(var(--muted) / 0.8); }
 .sidenav-child.is-active { color: rgb(var(--accent)); background: rgb(var(--accent) / 0.1); font-weight: 600; }
 
-/* Collapsed rail */
-.sidenav-rail-item {
-  position: relative; display: flex; align-items: center; justify-content: center;
-  height: 42px; width: 48px; margin: 0 auto; border-radius: 11px; color: rgb(var(--sub));
-  transition: background-color 0.15s ease, color 0.15s ease, transform 0.2s var(--spring);
-}
-.sidenav-rail-item:hover, .sidenav-rail-item:focus-visible { color: rgb(var(--ink)); background: rgb(var(--muted)); }
-.sidenav-rail-item.is-active { color: rgb(var(--accent)); background: rgb(var(--accent) / 0.12); }
-.sidenav-rail-item:active { transform: scale(0.94); }
+/* Count dot on the collapsed rail. */
 .sidenav-rail-dot {
-  position: absolute; top: 3px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px;
+  position: absolute; top: 1px; right: -3px; min-width: 16px; height: 16px; padding: 0 4px;
   border-radius: 999px; font-size: 9.5px; font-weight: 700; line-height: 16px; text-align: center;
   background: rgb(var(--accent)); color: rgb(var(--accent-ink));
   box-shadow: 0 0 0 2px rgb(var(--glass));
+  opacity: 0; transform: scale(0.6); pointer-events: none;
+  transition: opacity 0.15s ease, transform 0.25s var(--spring);
 }
+.sidenav.is-collapsed .sidenav-rail-dot { opacity: 1; transform: none; transition-delay: 0.15s; }
 
 .sidenav-flyout {
   position: fixed; z-index: 70; min-width: 220px; max-width: 280px;
@@ -311,15 +319,15 @@
 
 .sidenav-foot { flex-shrink: 0; padding: 8px 10px 12px; border-top: 1px solid rgb(var(--line) / 0.6); }
 .sidenav-toggle {
-  width: 100%; display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 12px;
-  border-radius: 9px; font-size: 13px; color: rgb(var(--sub));
-  transition: background-color 0.15s ease, color 0.15s ease;
+  width: 100%; display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 13px;
+  border-radius: 9px; font-size: 13px; color: rgb(var(--sub)); overflow: hidden;
+  transition: background-color 0.15s ease, color 0.15s ease, width 0.34s var(--spring);
 }
 .sidenav-toggle:hover { color: rgb(var(--ink)); background: rgb(var(--muted) / 0.8); }
-.sidenav-foot.is-collapsed .sidenav-toggle { justify-content: center; padding: 0; width: 48px; margin: 0 auto; }
+.sidenav.is-collapsed .sidenav-toggle { width: 44px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .sidebar-shell { transition: none; }
+  .sidebar-shell, .sidenav-label, .sidenav-item, .sidenav-toggle, .sidenav-divider, .sidenav-fold, .sidenav-rail-dot { transition: none; }
   .sidenav-flyout { animation: none; }
 }
 @media (prefers-reduced-transparency: reduce) {

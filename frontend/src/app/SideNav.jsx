@@ -1,7 +1,7 @@
 /*
   Main sidebar navigation, in two modes:
   - expanded: icon + label, groups open as an accordion
-  - collapsed: an icon rail (GoHighLevel style). Hovering or focusing an icon shows a flyout
+  - collapsed: an icon rail (GoHighLevel style), reached by one smooth width change. Hovering or focusing an icon shows a flyout
     with the section name and its pages; clicking a group icon opens its first page.
   The sidebar sits flush against the window edge. Logo, icons and labels share one left edge.
 */
@@ -90,47 +90,39 @@ export function SideNav({ collapsed = false, onToggle, onNavigate, useCounts, sh
   React.useEffect(() => setFly(null), [pathname, collapsed]);
   React.useEffect(() => () => clearTimeout(closeTimer.current), []);
 
+  // One layout for both states, so collapsing is a single smooth motion: icons stay on the same
+  // line, labels fade and are clipped, sub-pages fold away. Hover/focus flyouts only when collapsed.
+  const railProps = (item) =>
+    collapsed
+      ? {
+          "aria-label": item.label,
+          onMouseEnter: (e) => showFly(item, e.currentTarget),
+          onMouseLeave: hideFly,
+          onFocus: (e) => showFly(item, e.currentTarget),
+          onBlur: hideFly,
+        }
+      : {};
+
   return (
-    <div className="flex h-full flex-col">
+    <div className={clsx("sidenav flex h-full flex-col", collapsed && "is-collapsed")}>
       {/* Logo */}
-      <div className={clsx("sidenav-brand", collapsed && "is-collapsed")}>
+      <div className="sidenav-brand">
         <Link to="/" onClick={onNavigate} className="flex items-center gap-2.5 min-w-0" aria-label="F&F Cold Email System home">
           <span className="sidenav-logo">F&amp;F</span>
-          {!collapsed && <span className="font-display font-semibold text-[15px] truncate">Cold Email System</span>}
+          <span className="sidenav-label font-display font-semibold text-[15px] truncate" aria-hidden={collapsed || undefined}>Cold Email System</span>
         </Link>
       </div>
 
-      <nav className={clsx("sidenav-scroll scroll-thin", collapsed && "is-collapsed")} aria-label="Main">
+      <nav className="sidenav-scroll scroll-thin" aria-label="Main">
         <ul className="space-y-0.5">
           {NAV.map((item) => {
             const active = item.children ? groupActive(pathname, item) : H0(pathname, item.to, true);
             const count = countFor(item);
             const divider = DIVIDER_BEFORE.has(item.label) && <li className="sidenav-divider" role="separator" aria-hidden="true" />;
+            const expanded = !!item.children && (open[item.label] ?? active);
+            const showChildren = expanded && !collapsed;
+            const dot = count ? <span className="sidenav-rail-dot num" aria-hidden="true">{count > 99 ? "99+" : count}</span> : null;
 
-            if (collapsed) {
-              return (
-                <React.Fragment key={item.label}>
-                  {divider}
-                  <li>
-                    <NavLink
-                      to={item.children ? item.children[0].to : item.to}
-                      onClick={onNavigate}
-                      aria-label={item.label}
-                      className={clsx("sidenav-rail-item", active && "is-active")}
-                      onMouseEnter={(e) => showFly(item, e.currentTarget)}
-                      onMouseLeave={hideFly}
-                      onFocus={(e) => showFly(item, e.currentTarget)}
-                      onBlur={hideFly}
-                    >
-                      <item.icon size={19} strokeWidth={active ? 2.2 : 1.9} />
-                      {count ? <span className="sidenav-rail-dot num">{count > 99 ? "99+" : count}</span> : null}
-                    </NavLink>
-                  </li>
-                </React.Fragment>
-              );
-            }
-
-            const expanded = item.children && (open[item.label] ?? active);
             return (
               <React.Fragment key={item.label}>
                 {divider}
@@ -138,40 +130,46 @@ export function SideNav({ collapsed = false, onToggle, onNavigate, useCounts, sh
                   {item.children ? (
                     <button
                       type="button"
-                      aria-expanded={!!expanded}
+                      aria-expanded={collapsed ? undefined : expanded}
+                      {...railProps(item)}
                       onClick={() => {
+                        if (collapsed) { navigate(item.children[0].to); onNavigate?.(); return; }
                         if (active) setOpen((o) => ({ ...o, [item.label]: !(o[item.label] ?? true) }));
                         else { setOpen((o) => ({ ...o, [item.label]: true })); navigate(item.children[0].to); onNavigate?.(); }
                       }}
                       className={clsx("sidenav-item", active && "is-group-active")}
                     >
                       <item.icon size={18} className="sidenav-icon" />
-                      <span className="flex-1 text-left truncate">{item.label}</span>
-                      {!expanded && <Count n={count} />}
-                      <ChevronDownIcon size={15} className={clsx("text-sub transition-transform duration-200", !expanded && "-rotate-90")} />
+                      <span className="sidenav-label flex-1 text-left truncate">{item.label}</span>
+                      {!expanded && <Count n={count} className="sidenav-label" />}
+                      <ChevronDownIcon size={15} className={clsx("sidenav-label text-sub transition-transform duration-200", !expanded && "-rotate-90")} />
+                      {dot}
                     </button>
                   ) : (
-                    <NavLink to={item.to} onClick={onNavigate} className={clsx("sidenav-item", active && "is-active")}>
+                    <NavLink to={item.to} onClick={onNavigate} {...railProps(item)} className={clsx("sidenav-item", active && "is-active")}>
                       <item.icon size={18} className="sidenav-icon" />
-                      <span className="flex-1 truncate">{item.label}</span>
-                      <Count n={count} />
+                      <span className="sidenav-label flex-1 truncate">{item.label}</span>
+                      <Count n={count} className="sidenav-label" />
+                      {dot}
                     </NavLink>
                   )}
-                  {expanded && (
-                    <ul className="sidenav-children">
-                      {item.children.map((c) => {
-                        const on = H0(pathname, c.to);
-                        return (
-                          <li key={c.to + c.label}>
-                            <NavLink to={c.to} end onClick={onNavigate} className={clsx("sidenav-child", on && "is-active")}>
-                              <c.icon size={15} className="shrink-0" />
-                              <span className="flex-1 truncate">{c.label}</span>
-                              <Count n={countFor(c)} tone={c.live ? "accent" : "muted"} />
-                            </NavLink>
-                          </li>
-                        );
-                      })}
-                    </ul>
+                  {item.children && (
+                    <div className={clsx("sidenav-fold", showChildren && "is-open")} {...(showChildren ? {} : { inert: "" })}>
+                      <ul className="sidenav-children">
+                        {item.children.map((c) => {
+                          const on = H0(pathname, c.to);
+                          return (
+                            <li key={c.to + c.label}>
+                              <NavLink to={c.to} end onClick={onNavigate} className={clsx("sidenav-child", on && "is-active")}>
+                                <c.icon size={15} className="shrink-0" />
+                                <span className="flex-1 truncate">{c.label}</span>
+                                <Count n={countFor(c)} tone={c.live ? "accent" : "muted"} />
+                              </NavLink>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
                   )}
                 </li>
               </React.Fragment>
@@ -181,10 +179,10 @@ export function SideNav({ collapsed = false, onToggle, onNavigate, useCounts, sh
       </nav>
 
       {showToggle && (
-        <div className={clsx("sidenav-foot", collapsed && "is-collapsed")}>
+        <div className="sidenav-foot">
           <button type="button" onClick={onToggle} className="sidenav-toggle" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={`${collapsed ? "Expand" : "Collapse"} sidebar (Ctrl+B)`}>
-            {collapsed ? <PanelLeftOpenIcon size={18} /> : <PanelLeftCloseIcon size={18} />}
-            {!collapsed && <span>Collapse</span>}
+            {collapsed ? <PanelLeftOpenIcon size={18} className="shrink-0" /> : <PanelLeftCloseIcon size={18} className="shrink-0" />}
+            <span className="sidenav-label">Collapse</span>
           </button>
         </div>
       )}

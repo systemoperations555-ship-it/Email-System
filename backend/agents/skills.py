@@ -49,6 +49,7 @@ class Skill:
     body: str
     path: str  # relative to backend/
     uploaded: bool = False
+    edited: bool = False  # a built-in skill whose text was changed in the admin UI
 
 
 class SkillError(ValueError):
@@ -130,6 +131,27 @@ def reset_behavior(key: str) -> None:
 # ---------------------------------------------------------------- uploaded skills
 
 
+def _check_content(description: str, body: str) -> tuple[str, str]:
+    """Checks shared by uploads and edits. Returns the cleaned description and body."""
+    description = " ".join(description.split())
+    body = body.replace("\r\n", "\n").strip()
+    if not description:
+        raise SkillError("Add a description: what the skill is for and when to use it.")
+    if len(description) > 500:
+        raise SkillError("Keep the description under 500 characters.")
+    if len(body) < 20:
+        raise SkillError("The skill has no instructions. Write them below the frontmatter.")
+    if len(body.encode("utf-8")) > MAX_SKILL_BYTES:
+        raise SkillError(f"The skill is too large. Keep it under {MAX_SKILL_BYTES // 1000} KB.")
+    hit = FORBIDDEN_IN_SKILLS.search(body)
+    if hit:
+        raise SkillError(
+            f"Skills can't contain links, dates or prices (found \"{hit.group(0)}\"). "
+            "Messages to leads are blocked if they include them, so use placeholders such as {{EVENT_LINK}}."
+        )
+    return description, body
+
+
 def validate_skill_text(text: str) -> Skill:
     """Check an uploaded SKILL.md. Returns the skill, or raises SkillError with a message for the user."""
     if len(text.encode("utf-8")) > MAX_SKILL_BYTES:
@@ -138,19 +160,69 @@ def validate_skill_text(text: str) -> Skill:
     name = meta.get("name", "")
     if not _NAME.match(name) or len(name) > 64:
         raise SkillError("The name in the frontmatter must be lowercase words joined by hyphens, like my-skill.")
-    if not meta.get("description"):
-        raise SkillError("Add a description line to the frontmatter: what the skill is for and when to use it.")
-    if len(body) < 20:
-        raise SkillError("The skill has no instructions. Write them below the frontmatter.")
     if (SKILLS_DIR / name / "SKILL.md").is_file():
-        raise SkillError(f"{name} is a built-in skill. Pick another name; built-in skills change through code review.")
-    hit = FORBIDDEN_IN_SKILLS.search(body)
-    if hit:
-        raise SkillError(
-            f"Skills can't contain links, dates or prices (found \"{hit.group(0)}\"). "
-            "Messages to leads are blocked if they include them, so use placeholders such as {{EVENT_LINK}}."
-        )
-    return Skill(name, meta["description"], body, f"agents/uploaded_skills/{name}/SKILL.md", uploaded=True)
+        raise SkillError(f"{name} is a built-in skill. Pick another name, or edit {name} on the Skills page.")
+    description, body = _check_content(meta.get("description", ""), body)
+    return Skill(name, description, body, f"agents/uploaded_skills/{name}/SKILL.md", uploaded=True)
+
+
+# ---------------------------------------------------------------- edits
+
+EDITS_DIR = AGENTS_DIR / "skill_edits"
+
+
+def _edit_path(name: str) -> Path:
+    return EDITS_DIR / name / "SKILL.md"
+
+
+def _builtin_with_edit(name: str) -> Skill:
+    """A built-in skill, with the text saved from the admin UI if there is one."""
+    base = load_skill(name)
+    path = _edit_path(name)
+    if not path.is_file():
+        return base
+    try:
+        meta, body = parse_skill(path.read_text(encoding="utf-8"))
+    except (OSError, SkillError):
+        return base
+    return Skill(name, meta.get("description") or base.description, body, base.path, edited=True)
+
+
+def edit_skill(name: str, description: str, body: str) -> Skill:
+    """Change a skill's description and instructions.
+
+    Built-in skills: the new text is saved to agents/skill_edits/<name>/SKILL.md and used instead of
+    the Git copy; saving the original text again removes the edit. Uploaded skills: the file is
+    rewritten, for every agent that uses it. The same checks as uploads apply.
+    """
+    if not _NAME.match(name):
+        raise SkillError(f"invalid skill name: {name!r}")
+    description, body = _check_content(description, body)
+    content = f"---\nname: {name}\ndescription: {description}\n---\n\n{body}\n"
+    if (SKILLS_DIR / name / "SKILL.md").is_file():
+        base = load_skill(name)
+        if description == " ".join(base.description.split()) and body == base.body:
+            reset_skill_edit(name)
+            return base
+        _write_atomic(_edit_path(name), content)
+        return _builtin_with_edit(name)
+    path = UPLOADED_DIR / name / "SKILL.md"
+    if not path.is_file():
+        raise SkillError(f"skill not found: {name}")
+    _write_atomic(path, content)
+    return load_uploaded_skill(name)
+
+
+def reset_skill_edit(name: str) -> None:
+    """Drop the admin's edit of a built-in skill so the Git copy applies again."""
+    if not _NAME.match(name):
+        raise SkillError(f"invalid skill name: {name!r}")
+    path = _edit_path(name)
+    path.unlink(missing_ok=True)
+    try:
+        path.parent.rmdir()
+    except OSError:
+        pass
 
 
 def load_uploaded_skill(name: str) -> Skill:
@@ -163,10 +235,10 @@ def load_uploaded_skill(name: str) -> Skill:
     return Skill(name, meta.get("description", ""), body, f"agents/uploaded_skills/{name}/SKILL.md", uploaded=True)
 
 
-def resolve_skill(name: str) -> Skill:
-    """A built-in skill if one has this name, else an uploaded one."""
+def resolve_skill(name: str, include_edits: bool = True) -> Skill:
+    """A built-in skill if one has this name (with its admin edit, if any), else an uploaded one."""
     if (SKILLS_DIR / name / "SKILL.md").is_file():
-        return load_skill(name)
+        return _builtin_with_edit(name) if include_edits else load_skill(name)
     return load_uploaded_skill(name)
 
 

@@ -78,6 +78,12 @@ export const saveBehavior = (agentKey, text) => send(`${BASE}/api/agents/${encod
 /** Drop the saved behavior so the default instructions apply again. */
 export const resetBehavior = (agentKey) => send(`${BASE}/api/agents/${encodeURIComponent(agentKey)}/behavior`, "DELETE");
 
+/** Change a skill's description and instructions (built-in: saved beside the Git copy). */
+export const editSkill = (name, description, body) => send(`${BASE}/api/skills/${encodeURIComponent(name)}`, "PUT", { description, body });
+
+/** Drop the edit of a built-in skill so the original text applies again. */
+export const resetSkillEdit = (name) => send(`${BASE}/api/skills/${encodeURIComponent(name)}/edit`, "DELETE");
+
 /** Remove an uploaded skill from one agent. Built-in skills can't be removed. */
 export async function removeSkill(agentKey, name) {
   let r;

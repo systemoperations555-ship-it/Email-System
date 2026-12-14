@@ -424,7 +424,7 @@ def describe(settings: Settings, include_uploaded: bool = True) -> list[dict[str
         row = asdict(d)
         row["tools"] = [asdict(t) for t in d.tools]
         names = skills_for(d.key) if include_uploaded else d.skills
-        row["skills"] = [asdict(resolve_skill(s)) for s in names]
+        row["skills"] = [asdict(resolve_skill(s, include_edits=include_uploaded)) for s in names]
         row["default_prompt"] = default_prompt(d.key)
         row["prompt"] = prompt_for(d.key) if include_uploaded else row["default_prompt"]
         row["prompt_edited"] = include_uploaded and row["prompt"] != row["default_prompt"]

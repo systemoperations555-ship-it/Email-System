@@ -323,7 +323,7 @@ function Skills({ a, onOpen, online, onChanged }) {
           ))}
         </div>
       )}
-      <p className="text-xs text-sub mt-4">Built-in skills live in <code>backend/agents/skills/</code> and change through code review. Uploaded skills are saved in <code>backend/agents/uploaded_skills/</code>.</p>
+      <p className="text-xs text-sub mt-4">Built-in skills live in <code>backend/agents/skills/</code>; uploaded ones in <code>backend/agents/uploaded_skills/</code>. To change any skill's text, open it on Settings → Skills and press Edit.</p>
       {removing && (
         <ConfirmDialog
           danger={true}
