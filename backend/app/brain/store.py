@@ -11,7 +11,7 @@ import re
 from typing import Any
 
 from app.local_data import new_id, now_iso
-from app.shared_store import ACTIVITY, CHATS, MEMORY
+from app.shared_store import ACTIVITY, CHATS, MEMORY, USAGE
 
 MAX_FACT_CHARS = 1000
 
@@ -109,3 +109,36 @@ async def record_activity(
         "ended": now_iso(),
     }
     return await ACTIVITY.put(row)
+
+
+# ---- Claude usage -------------------------------------------------------------------------------------
+
+
+async def record_usage(
+    agent: str, summary: str, by_model: dict[str, dict[str, Any]], cost_usd: float | None, status: str = "ok"
+) -> dict[str, Any] | None:
+    """One row per Claude call: tokens and dollars per model, as Claude Code reported them."""
+    if not by_model and cost_usd is None:
+        return None
+    total = {
+        k: sum(int(m.get(k, 0)) for m in by_model.values())
+        for k in ("input", "output", "cache_read", "cache_write")
+    }
+    row = {
+        "id": new_id("use"),
+        "agent": agent,
+        "summary": summary[:200],
+        "status": status,
+        "models": by_model,
+        **total,
+        "cost_usd": round(
+            float(cost_usd if cost_usd is not None else sum(m.get("cost_usd", 0) for m in by_model.values())),
+            6,
+        ),
+        "created": now_iso(),
+    }
+    return await USAGE.put(row)
+
+
+async def usage(limit: int = 5000) -> list[dict[str, Any]]:
+    return await USAGE.list(limit)

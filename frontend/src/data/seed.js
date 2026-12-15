@@ -1,4 +1,4 @@
-import { Bell as BellIcon, BookOpen as BookOpenIcon, Bot as BotIcon, BrainCircuit as BrainCircuitIcon, CalendarDays as CalendarDaysIcon, ChartLine as ChartLineIcon, Mail as MailIcon, Network as NetworkIcon, Plug as PlugIcon, Puzzle as PuzzleIcon, SlidersHorizontal as SlidersHorizontalIcon } from "lucide-react";
+import { Bell as BellIcon, BookOpen as BookOpenIcon, Bot as BotIcon, BrainCircuit as BrainCircuitIcon, CalendarDays as CalendarDaysIcon, ChartLine as ChartLineIcon, Coins as CoinsIcon, Mail as MailIcon, Network as NetworkIcon, Plug as PlugIcon, Puzzle as PuzzleIcon, SlidersHorizontal as SlidersHorizontalIcon } from "lucide-react";
 
 const cP = new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 
@@ -70,6 +70,11 @@ const pP = [{
     label: "Memory",
     icon: BookOpenIcon,
     desc: "What the Brain remembers"
+  }, {
+    to: "/settings/usage",
+    label: "Usage & cost",
+    icon: CoinsIcon,
+    desc: "Claude tokens and dollars"
   }, {
     to: "/settings/graph",
     label: "Business Graph",

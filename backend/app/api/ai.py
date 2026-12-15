@@ -75,6 +75,7 @@ async def _call(role: str, prompt: str, summary: str | None = None) -> AiOut:
             503, "Claude is not configured: add the Claude key on the Integrations page"
         ) from exc
     except ClaudeCallFailed as exc:
+        await store.record_usage(role, summary or prompt[:200], exc.usage, exc.cost_usd, status="failed")
         await store.record_activity(
             role,
             "ask",
@@ -89,6 +90,7 @@ async def _call(role: str, prompt: str, summary: str | None = None) -> AiOut:
         hint = " Try again in a moment." if exc.retryable else ""
         raise HTTPException(code, f"Claude call failed ({exc.reason}).{hint}") from exc
     names = _short(used)
+    await store.record_usage(role, summary or prompt[:200], r.usage, r.cost_usd)
     queued = [a for a in await approvals.approvals("pending") if a["id"] not in before]
     await store.record_activity(
         role, "ask", summary or prompt[:200], tools=names, cost_usd=r.cost_usd, started=started

@@ -55,6 +55,7 @@ export const SHARED = {
   chats: { collection: "brain_chats", path: "/api/brain/chats?limit=200", order: "created" },
   activity: { collection: "agent_activity", path: "/api/activity?limit=500", order: "ended" },
   approvals: { collection: "agent_approvals", path: "/api/approvals", order: "created" },
+  usage: { collection: "ai_usage", path: "/api/usage", order: "created" },
 };
 
 /** True when shared lists are live from Supabase (everyone sees the same rows as they change). */

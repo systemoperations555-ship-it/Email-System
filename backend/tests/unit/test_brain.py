@@ -327,3 +327,41 @@ async def test_slack_tools_explain_when_not_connected(monkeypatch: pytest.Monkey
     get_settings.cache_clear()
     out = await _call_tool("slack_channels", {})
     assert out.get("is_error") and "SLACK_BOT_TOKEN" in out["content"][0]["text"]
+
+
+# ---- Usage and cost ------------------------------------------------------------------------------------
+
+
+def test_each_call_records_tokens_and_dollars_per_model(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fake(*, prompt: str, options: ClaudeAgentOptions) -> AsyncIterator[Any]:
+        yield ResultMessage(
+            subtype="success",
+            duration_ms=1,
+            duration_api_ms=1,
+            is_error=False,
+            num_turns=1,
+            session_id="s",
+            result="Fine.",
+            total_cost_usd=0.0123,
+            model_usage={
+                "claude-opus-5-5": {
+                    "inputTokens": 1200,
+                    "outputTokens": 300,
+                    "cacheReadInputTokens": 5000,
+                    "cacheCreationInputTokens": 800,
+                    "webSearchRequests": 0,
+                    "costUSD": 0.0123,
+                    "contextWindow": 1000000,
+                    "maxOutputTokens": 128000,
+                }
+            },
+        )
+
+    monkeypatch.setattr(claude_mod, "query", fake)
+    assert client.post("/api/ai/ask", json={"question": "How are bounces?"}).status_code == 200
+    row = client.get("/api/usage").json()[0]
+    assert row["agent"] == "brain" and row["status"] == "ok" and row["cost_usd"] == 0.0123
+    assert (row["input"], row["output"], row["cache_read"], row["cache_write"]) == (1200, 300, 5000, 800)
+    assert row["models"]["claude-opus-5-5"]["output"] == 300

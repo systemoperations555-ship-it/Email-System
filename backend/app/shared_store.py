@@ -178,3 +178,5 @@ MEMORY = Collection("brain_memory", "memory.json", 500)
 CHATS = Collection("brain_chats", "chats.json", 200)
 ACTIVITY = Collection("agent_activity", "activity.json", 1000, order="ended")
 APPROVALS = Collection("agent_approvals", "approvals.json", 300)
+# One row per Claude call: tokens and dollars per model (Settings > Usage & cost).
+USAGE = Collection("ai_usage", "usage.json", 5000)

@@ -55,6 +55,12 @@ async def list_activity(
     return await store.activity(agent, limit)
 
 
+@router.get("/usage")
+async def list_usage(limit: int = Query(5000, ge=1, le=5000)) -> list[dict[str, Any]]:
+    """Claude calls with their tokens and dollars, newest first."""
+    return await store.usage(limit)
+
+
 @router.get("/approvals")
 async def list_approvals(status: approvals.Status | None = None) -> list[dict[str, Any]]:
     return await approvals.approvals(status)

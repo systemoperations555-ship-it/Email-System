@@ -1,5 +1,15 @@
 # Changelog
 
+## Usage & cost page: Claude tokens and dollars (2026-12-15)
+
+- Every Claude call records its tokens (input, output, cache read, cache write) and dollars per model, as Claude
+  Code reports them in the result (`model_usage`, `total_cost_usd`), failed calls included. Stored with the other
+  shared lists (`ai_usage` in Supabase, or `backend/data/usage.json`); `GET /api/usage`.
+- Settings → Usage & cost: totals for 7/30/90 days or all time, this month's spend, cost per day, breakdown by
+  model and by agent, and recent calls.
+- A Claude Pro/Max subscription can't power this system: Anthropic does not allow claude.ai login for apps built
+  on the Claude Agent SDK. It keeps using ANTHROPIC_API_KEY.
+
 ## Shared live memory, hand-added events, Google (Gmail, Calendar, Sheets) and Slack (2026-12-15)
 
 - Brain memory, chats, agent activity and approvals are team-shared: stored in Supabase `public.app_store`

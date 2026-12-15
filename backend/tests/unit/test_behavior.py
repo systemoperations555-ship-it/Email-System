@@ -59,7 +59,7 @@ async def test_brain_call_uses_saved_behavior_and_its_tools(client: TestClient, 
 
     async def fake_run(role, system, prompt, settings, **kw):
         seen.update(role=role, system=system, **kw)
-        return SimpleNamespace(text="ok", model="m", cost_usd=0.0)
+        return SimpleNamespace(text="ok", model="m", cost_usd=0.0, usage={})
 
     monkeypatch.setattr(ai_api, "run_claude", fake_run)
     out = await ai_api._call("brain", "hello")

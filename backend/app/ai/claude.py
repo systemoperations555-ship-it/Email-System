@@ -25,7 +25,7 @@ import re
 import shutil
 import tempfile
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -85,11 +85,19 @@ class ClaudeNotConfigured(RuntimeError):
 class ClaudeCallFailed(RuntimeError):
     """The SDK call failed or ended without a usable answer."""
 
-    def __init__(self, reason: str, *, retryable: bool = False, cost_usd: float | None = None) -> None:
+    def __init__(
+        self,
+        reason: str,
+        *,
+        retryable: bool = False,
+        cost_usd: float | None = None,
+        usage: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
         super().__init__(reason)
         self.reason = reason
         self.retryable = retryable
         self.cost_usd = cost_usd
+        self.usage = usage or {}
 
 
 @dataclass(frozen=True)
@@ -98,6 +106,34 @@ class ClaudeResult:
     model: str
     cost_usd: float | None
     num_turns: int
+    # Tokens and dollars per model, as Claude Code reports them: {model: {input, output, cache_read,
+    # cache_write, cost_usd}}. Empty when the SDK reported nothing.
+    usage: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+def usage_by_model(result: ResultMessage | None) -> dict[str, dict[str, Any]]:
+    """Per-model tokens and cost from a ResultMessage (model_usage, else the flat usage dict)."""
+    if result is None:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for model, u in (result.model_usage or {}).items():
+        out[str(model)] = {
+            "input": int(u.get("inputTokens", 0) or 0),
+            "output": int(u.get("outputTokens", 0) or 0),
+            "cache_read": int(u.get("cacheReadInputTokens", 0) or 0),
+            "cache_write": int(u.get("cacheCreationInputTokens", 0) or 0),
+            "cost_usd": float(u.get("costUSD", 0) or 0),
+        }
+    if not out and result.usage:
+        u = result.usage
+        out["unknown"] = {
+            "input": int(u.get("input_tokens", 0) or 0),
+            "output": int(u.get("output_tokens", 0) or 0),
+            "cache_read": int(u.get("cache_read_input_tokens", 0) or 0),
+            "cache_write": int(u.get("cache_creation_input_tokens", 0) or 0),
+            "cost_usd": float(result.total_cost_usd or 0),
+        }
+    return out
 
 
 async def deny_all_tools(
@@ -255,6 +291,7 @@ async def run_claude(
         shutil.rmtree(run_dir, ignore_errors=True)
 
     cost = result.total_cost_usd if result else None
+    usage = usage_by_model(result)
     reason = failure
     if result is not None and reason is None and (result.is_error or result.subtype != "success"):
         # "success" can still carry is_error=True with an HTTP status (429, 529, ...).
@@ -267,15 +304,17 @@ async def run_claude(
         log.warning("claude_call_failed", role=role, reason=reason, retryable=retryable, cost_usd=cost)
         if stderr_tail:
             log.debug("claude_call_stderr", role=role, stderr="\n".join(stderr_tail))
-        raise ClaudeCallFailed(reason, retryable=retryable, cost_usd=cost)
+        raise ClaudeCallFailed(reason, retryable=retryable, cost_usd=cost, usage=usage)
 
     assert result is not None
     text = (result.result or "".join(parts)).strip()
     if not text:
         log.warning("claude_call_failed", role=role, reason="empty_answer", cost_usd=cost)
-        raise ClaudeCallFailed("empty_answer", cost_usd=cost)
+        raise ClaudeCallFailed("empty_answer", cost_usd=cost, usage=usage)
     log.info("claude_call_ok", role=role, cost_usd=cost, turns=result.num_turns)
-    return ClaudeResult(text=text, model=options.model or "", cost_usd=cost, num_turns=result.num_turns)
+    return ClaudeResult(
+        text=text, model=options.model or "", cost_usd=cost, num_turns=result.num_turns, usage=usage
+    )
 
 
 def sdk_version() -> str:
