@@ -58,6 +58,9 @@ class Settings(BaseSettings):
     WEBHOOK_SHARED_SECRET: SecretStr | None = None
     GOOGLE_OAUTH_CLIENT_ID: str | None = None
     GOOGLE_OAUTH_CLIENT_SECRET: SecretStr | None = None
+    # Where Google sends you back after "Connect Google Sheets". Add this exact address to the OAuth client's
+    # "Authorized redirect URIs" in Google Cloud.
+    GOOGLE_OAUTH_REDIRECT_URI: str = "http://localhost:8000/api/google/callback"
     SESSION_SECRET: SecretStr | None = None
 
     # External APIs

@@ -340,19 +340,54 @@ DEFINITIONS: tuple[AgentDefinition, ...] = (
         tool_server="tools/analyzer_tools.py",
         notes=("May use in-session SDK subagents for read-only fan-out across campaigns.",),
     ),
-    # Assistant role: live today in the React app. It answers in one pass with no tools and loads the
-    # skills of the agent it previews. Nothing it writes is sent.
+    # Assistant role: live today in the React app. It reads everything through in-process tools
+    # (app/brain/tools.py), keeps its own memory, and can only PROPOSE outside actions: each one waits in the
+    # Approval Center until a person approves it.
     AgentDefinition(
         key="brain",
         name="Ask the Brain",
         kind="assistant",
         status="live",
         milestone="live",
-        role="Answers questions about the outreach data shown in the app. Preview of the Analyzer's Ask task.",
-        tasks=("Answer a question using the data context sent with it",),
-        tools=(),
+        role=(
+            "Answers any question about the outreach: live Instantly, Luma and Google Sheets data, every agent's "
+            "setup and activity, and what it has been told before. Proposes actions for a person to approve."
+        ),
+        tasks=(
+            "Answer a question by looking up live data and agent activity",
+            "Remember facts and preferences the team tells it",
+            "Propose campaign changes, replies or sheet rows for approval",
+        ),
+        tools=(
+            ToolSpec("list_agents", "read", "Every agent's role, status, tools and skills."),
+            ToolSpec("get_agent", "read", "One agent's instructions, skills, tools and limits."),
+            ToolSpec("get_skill", "read", "The full text of any skill."),
+            ToolSpec("agent_activity", "read", "Recent work by every agent, with cost and failures."),
+            ToolSpec("integration_status", "read", "Which services are connected."),
+            ToolSpec("search_memory", "read", "Facts it was told or saved before."),
+            ToolSpec("recent_chats", "read", "Earlier questions and answers."),
+            ToolSpec("remember", "write", "Saves a fact to its own memory.", "Its own memory only; one fact a call."),
+            ToolSpec("instantly_campaigns", "read", "Instantly campaigns."),
+            ToolSpec("instantly_campaign", "read", "One campaign's settings and sequence."),
+            ToolSpec("instantly_analytics", "read", "Sent, opens, replies, bounces, opportunities."),
+            ToolSpec("instantly_emails", "read", "Lead replies and sent emails."),
+            ToolSpec("instantly_leads", "read", "Find leads."),
+            ToolSpec("luma_events", "read", "Luma events."),
+            ToolSpec("luma_guests", "read", "Registrations for an event."),
+            ToolSpec("sheets_info", "read", "A Google Sheet's tabs."),
+            ToolSpec("sheets_read", "read", "Cells from a Google Sheet."),
+            ToolSpec(
+                "propose_action",
+                "human",
+                "Pause or start a campaign, reply to a lead, or add a sheet row.",
+                "Runs nothing: queued in the Approval Center until a person approves it. Replies also need "
+                "OUTBOUND_SEND_ENABLED=true.",
+            ),
+            ToolSpec("list_approvals", "read", "Actions waiting for approval and their outcomes."),
+        ),
         skills=("campaign-kpis", "copy-diagnosis"),
-        output=("text",),
+        output=("text", "memory", "proposed actions"),
+        tool_server="app/brain/tools.py",
         preview_of="campaign_analyzer",
     ),
 )
@@ -394,7 +429,8 @@ def prompt_for(role: str) -> str | None:
 
 
 def spec_for(role: str, settings: Settings) -> AgentSpec:
-    """Limits per role, from settings. Assistant roles answer in one pass and never use tools."""
+    """Limits per role, from settings. An assistant with tools (the Brain) gets specialist limits so it can
+    look things up; one without tools answers in a single pass."""
     d = definition(role)
     if d.kind == "head":
         return AgentSpec(
@@ -407,6 +443,10 @@ def spec_for(role: str, settings: Settings) -> AgentSpec:
             settings.SPECIALIST_MAX_TURNS,
             settings.SPECIALIST_MAX_BUDGET_USD,
             300.0,
+        )
+    if d.tools:
+        return AgentSpec(
+            role, settings.DEFAULT_MODEL, settings.SPECIALIST_MAX_TURNS, settings.SPECIALIST_MAX_BUDGET_USD, 180.0
         )
     return AgentSpec(role, settings.DEFAULT_MODEL, 2, min(settings.SPECIALIST_MAX_BUDGET_USD, 0.25), 90.0)
 

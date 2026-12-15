@@ -66,7 +66,8 @@ def test_options_lock_claude_down(tmp_path: Path) -> None:
     assert o.strict_mcp_config is True
     assert o.verbatim_prompts is True  # lead text never expands @paths or /commands
     assert o.model == "claude-test"  # model comes from config, not code
-    assert o.max_budget_usd is not None and o.max_budget_usd <= 0.25
+    assert o.max_budget_usd is not None and o.max_budget_usd <= 0.5
+    assert o.mcp_servers == {}  # no tools unless the caller passes its own
     assert o.cwd == str(tmp_path / "cwd")
     assert o.env["CLAUDE_CONFIG_DIR"] == str(tmp_path / "config")
     assert o.env["ANTHROPIC_API_KEY"] == "k"

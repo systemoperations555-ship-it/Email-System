@@ -1,17 +1,17 @@
 import React from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { CornerDownRight as CornerDownRightIcon, RotateCcw as RotateCcwIcon, Sparkles as SparklesIcon } from "lucide-react";
+import { CheckCircle2 as CheckIcon, CornerDownRight as CornerDownRightIcon, History as HistoryIcon, RotateCcw as RotateCcwIcon, Sparkles as SparklesIcon, Wrench as WrenchIcon } from "lucide-react";
 import { _Component14 as RefChip } from "../../components/shared.jsx";
 import { PageHeader, ProvBadge } from "../../components/ui.jsx";
 import { AskField, BrainOrb, NeedChips, greeting } from "../../components/fx.jsx";
-import { He, _v, cP } from "../../data/seed.js";
 import { Pg, _D } from "../../lib/core.js";
 import { aiStatusHint, askBrain, useAiStatus } from "../../lib/ai.js";
+import { ACTION_LABELS, TOOL_LABELS, ago, useBackend } from "../../lib/brain.js";
 import { CONVERSATIONS } from "../outreach/OutreachInboxPage.jsx";
 import { awaitingApproval } from "../home/HomePage.jsx";
 
-/* Email-only Brain: answers come from Claude through the backend, with the live email numbers as context. */
-const EMAIL_CAMPAIGNS = _v.filter((c) => ["Instantly", "Team email"].includes(c.channel));
+/* The Brain answers through Claude on the backend. It looks up live Instantly, Luma and Google Sheets data,
+   every agent's setup and activity, and its own memory; actions it proposes wait in the Approval Center. */
 const SUGGESTIONS = [
   "How is cold email doing?",
   "Which campaign is performing best?",
@@ -25,19 +25,8 @@ const SUGGESTIONS = [
 const isFollowUpDue = (item, now = Date.now()) =>
   item.status !== "completed" && (new Date(item.nextAt).getTime() <= now + 86400000 || item.status === "needs_attention");
 
-/* What Claude may use to answer: the same email data this page shows. */
-function brainContext(followUps) {
-  const campaigns = EMAIL_CAMPAIGNS.map((c) => `- ${c.name} (${c.channel}, ${c.status}): ${c.leads ?? 0} leads, ${c.sent ?? 0} sent, ${c.replies ?? 0} replies, ${c.positive ?? 0} positive, ${c.bounces ?? 0} bounces, ${c.registrations ?? 0} registrations`);
-  const replies = CONVERSATIONS.filter((c) => !c.archived && !c.noReply).map((c) => `- ${c.intent} (${c.received}): "${c.snippet}"${c.weReplied ? " [we replied]" : " [awaiting reply]"}`);
-  const due = followUps.filter((f) => f.status !== "completed").slice(0, 15).map((f) => `- ${f.lead} (${f.campaign}): ${f.action} by ${f.nextAt}`);
-  return [
-    `Today is ${cP}. Instantly totals: ${He.sent} sent, ${He.contacted} contacted, ${He.replies} human replies, ${He.interested} interested, ${He.bounces} bounces, ${He.meetings} meetings.`,
-    "Campaigns:", ...campaigns, "Inbox replies:", ...replies, "Open follow-ups:", ...due,
-  ].join("\n");
-}
-
 /* Claude answers in plain text: lines starting with "-" or "•" become a list, the rest paragraphs. */
-function claudeAnswer(text, model) {
+function claudeAnswer({ text, model, tools = [], actions = [] }) {
   const blocks = [];
   for (const line of text.split(/\n+/).map((l) => l.trim()).filter(Boolean)) {
     const item = line.match(/^[-•*]\s+(.*)/);
@@ -47,7 +36,8 @@ function claudeAnswer(text, model) {
       else blocks.push({ type: "list", items: [{ text: item[1] }] });
     } else blocks.push({ type: "p", text: line });
   }
-  return { title: `Claude · ${model}`, blocks, refs: [], followups: SUGGESTIONS.slice(0, 3) };
+  const used = [...new Set(tools.map((t) => TOOL_LABELS[t] ?? t))];
+  return { title: `Claude · ${model}`, blocks, refs: [], used, queued: actions, followups: SUGGESTIONS.slice(0, 3) };
 }
 
 function BrainAnswer({ answer, onAsk }) {
@@ -81,6 +71,25 @@ function BrainAnswer({ answer, onAsk }) {
             ))}
           </ul>
         )
+      )}
+      {answer.queued?.length > 0 && (
+        <div className="rounded-[12px] border border-amber-500/30 bg-amber-500/10 px-3.5 py-3">
+          <div className="text-[13px] font-semibold text-ink flex items-center gap-1.5">
+            <CheckIcon size={14} className="text-amber-600" aria-hidden="true" />
+            {answer.queued.length === 1 ? "1 action is waiting for your approval" : `${answer.queued.length} actions are waiting for your approval`}
+          </div>
+          <ul className="mt-1.5 space-y-1 text-[13px] text-sub">
+            {answer.queued.map((a) => <li key={a.id}><span className="font-medium text-ink">{ACTION_LABELS[a.kind] ?? a.label}</span> · {a.reason}</li>)}
+          </ul>
+          <Link to="/dashboard/approvals?view=agents" className="btn !py-1 !text-xs mt-2.5 text-accent">Review in the Approval Center</Link>
+        </div>
+      )}
+      {answer.used?.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-sub">
+          <WrenchIcon size={12} aria-hidden="true" />
+          <span>Looked at</span>
+          {answer.used.map((u) => <span key={u} className="rounded-full bg-muted px-2 py-0.5 text-ink/80">{u}</span>)}
+        </div>
       )}
       {answer.refs.length > 0 && (
         <div className="pt-1">
@@ -118,8 +127,10 @@ function BrainPage() {
 
   const followUpItems = Pg().items;
   const ai = useAiStatus();
+  const recent = useBackend("/api/brain/chats?limit=4", []);
   const ask = async (text) => {
     if (!text.trim()) return;
+    const followUp = messages.length > 0;
     setMessages((m) => [...m, { role: "user", text }]);
     setThinking(true);
     setDraft("");
@@ -127,8 +138,7 @@ function BrainPage() {
     let answer;
     if (ai.state === "ready") {
       try {
-        const r = await askBrain(text, brainContext(followUpItems));
-        answer = claudeAnswer(r.text, r.model);
+        answer = claudeAnswer(await askBrain(text, followUp));
       } catch (e) {
         const fallback = local();
         answer = { ...fallback, title: "Claude could not answer", blocks: [{ type: "p", text: e.message }] };
@@ -139,6 +149,7 @@ function BrainPage() {
     }
     setMessages((m) => [...m, { role: "brain", answer }]);
     setThinking(false);
+    recent.reload();
   };
 
   // Deep links: /brain?q=… asks the question once, then clears the URL.
@@ -192,7 +203,7 @@ function BrainPage() {
               <BrainOrb size={76} />
               <h2 className="hero-title mt-6">{greeting()}.</h2>
               <p className="text-[15px] text-sub mt-2 max-w-xl">
-                What do you want to know about your cold email? For example “Which campaign is performing best?” Snapshot {cP}.
+                Ask about campaigns, replies, events, your agents or anything you told it before. It looks up live data and remembers what matters.
               </p>
               <AskField
                 className="mt-7 w-full max-w-2xl text-left"
@@ -215,6 +226,25 @@ function BrainPage() {
                   ))}
                 </ul>
               </div>
+              {recent.data.length > 0 && (
+                <div className="mt-6 w-full max-w-2xl text-left">
+                  <h3 className="text-[13px] font-semibold text-sub mb-2 flex items-center gap-1.5"><HistoryIcon size={13} aria-hidden="true" />Recent questions</h3>
+                  <ul className="grid gap-2 sm:grid-cols-2">
+                    {recent.data.map((c) => (
+                      <li key={c.id}>
+                        <button
+                          type="button"
+                          className="w-full text-left rounded-[12px] border border-line/70 bg-panel/60 px-3 py-2.5 hover:bg-muted/70 transition-colors"
+                          onClick={() => setMessages([{ role: "user", text: c.question }, { role: "brain", answer: claudeAnswer({ text: c.answer, model: "earlier answer", tools: c.tools }) }])}
+                        >
+                          <span className="block text-[13.5px] font-medium text-ink truncate">{c.question}</span>
+                          <span className="block text-[12px] text-sub truncate">{ago(c.created)} · {c.answer}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               <NeedChips needs={needs} className="mt-7 w-full max-w-2xl [&_ul]:justify-center" />
             </div>
           ) : (
@@ -237,7 +267,7 @@ function BrainPage() {
                 {thinking && (
                   <div className="flex gap-3 items-center text-[14px] text-sub" role="status">
                     <span className="animate-pulse"><BrainOrb size={28} /></span>
-                    Searching campaigns, inbox, follow-ups and agent logs…
+                    Looking things up: campaigns, replies, agents and memory…
                   </div>
                 )}
                 <div ref={endRef} />

@@ -1,7 +1,8 @@
 /*
   Client for the backend's Ask the Brain endpoint (backend/app/api/ai.py, Claude Agent SDK).
   The browser never holds an API key: requests go to /api, which Vite proxies to the backend in dev.
-  Every call only returns text. Nothing here sends email.
+  The Brain looks up live data with its own tools on the server. Nothing here sends email: actions it proposes
+  wait in the Approval Center.
 */
 import React from "react";
 
@@ -34,9 +35,10 @@ export function useAiStatus() {
 }
 
 export const aiStatusHint = (s) =>
-  s.state === "ready" ? `Claude (${s.model}) via the Agent SDK`
-    : s.state === "unconfigured" ? "Set ANTHROPIC_API_KEY in backend/.env to use Claude"
+  s.state === "ready" ? `Claude (${s.model}) with live data and memory`
+    : s.state === "unconfigured" ? "Add the Claude key on Settings → Integrations to use Claude"
       : s.state === "offline" ? "Start the backend to use Claude (see README)"
         : "Checking Claude…";
 
-export const askBrain = (question, context) => post("/api/ai/ask", { question, context });
+/** followUp: true when the question continues the conversation on screen. */
+export const askBrain = (question, followUp = false) => post("/api/ai/ask", { question, follow_up: followUp });

@@ -2,7 +2,8 @@
   Approval Center (email only): everything waiting on a human decision before an email goes out.
     - Reply drafts: AI-drafted answers to lead replies
     - Campaign drafts: campaigns built here that are not yet live in Instantly
-    - Email agent actions: what the email agents did or want to do
+    - Agent actions: what the Brain proposed (pause or start a campaign, reply to a lead, add a sheet row).
+      Nothing runs until you approve it here (backend/app/brain/approvals.py).
 */
 import React from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -10,12 +11,14 @@ import clsx from "clsx";
 import { ArrowRight as ArrowRightIcon, Bot as BotIcon, Check as CheckIcon, CircleCheck as CircleCheckIcon, MessageSquareReply as ReplyIcon, Pencil as PencilIcon, Send as SendIcon, X as XIcon } from "lucide-react";
 import { AgentAvatar } from "../../components/agents/AgentAvatar.jsx";
 import { Badge, EmptyState, PageHeader, Panel, ScoreBadge, Segmented, StatStrip } from "../../components/ui.jsx";
-import { wa as agentActions } from "../../data/seed.js";
-import { Jx, Tn, fn, yr } from "../../lib/core.js";
+import { Jx, fn, yr } from "../../lib/core.js";
+import { ACTION_LABELS, ago, approveAction, rejectAction, useBackend } from "../../lib/brain.js";
 import { CONVERSATIONS } from "../outreach/OutreachInboxPage.jsx";
-import { EMAIL_AGENTS, awaitingApproval } from "../home/HomePage.jsx";
+import { awaitingApproval } from "../home/HomePage.jsx";
 
-const RISK_TONE = { high: "bad", medium: "warn", low: "neutral" };
+const BRAIN_AVATAR = { id: "brain", name: "Ask the Brain", pod: "Assistants" };
+const ACTION_TONE = { pending: "warn", done: "good", failed: "bad", rejected: "neutral" };
+const ACTION_STATE = { pending: "Needs approval", done: "Done", failed: "Failed", rejected: "Rejected" };
 const SENTIMENT_TONE = { Positive: "good", Negative: "bad", Neutral: "neutral" };
 
 /** Section heading with an icon tile so the queues are told apart at a glance. */
@@ -106,32 +109,70 @@ function CampaignDrafts({ drafts }) {
   );
 }
 
-function AgentActions({ items }) {
-  if (!items.length) return <Panel><EmptyState icon={BotIcon} title="No agent actions">Email agent actions appear here.</EmptyState></Panel>;
+/** What the action will do, in plain words. */
+function actionDetails(a) {
+  const p = a.params ?? {};
+  if (a.kind === "instantly_reply") return [["To", p.to || p.reply_to_uuid], ["From", p.sending_account], ["Subject", p.subject], ["Message", p.body]];
+  if (a.kind === "sheets_append_row") return [["Sheet", p.spreadsheet_id], ["Tab", p.range], ["Row", (p.values ?? []).join(" | ")]];
+  return [["Campaign", p.campaign_name ? `${p.campaign_name} (${p.campaign_id})` : p.campaign_id]];
+}
+
+function AgentActions({ actions }) {
+  const [busy, setBusy] = React.useState(null);
+  const [error, setError] = React.useState(null);
+  if (actions.state === "offline") {
+    return <Panel><EmptyState icon={BotIcon} title="Backend offline">Start the backend to see and approve agent actions.</EmptyState></Panel>;
+  }
+  const items = actions.data.slice(0, 40);
+  if (!items.length) {
+    return <Panel><EmptyState icon={BotIcon} title="No agent actions">When the Brain suggests pausing a campaign, replying to a lead or adding a sheet row, it waits here for you.</EmptyState></Panel>;
+  }
+  const decide = async (id, approve) => {
+    setBusy(id);
+    setError(null);
+    try {
+      await (approve ? approveAction(id) : rejectAction(id));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(null);
+      actions.reload();
+    }
+  };
   return (
     <Panel flush>
+      {error && <p className="px-5 pt-3 text-[13px] text-red-600" role="alert">{error}</p>}
       <ul className="divide-y divide-line">
-        {items.map((a) => {
-          const agent = Tn[a.agent];
-          return (
-            <li className="px-5 py-4" key={a.id}>
-              <div className="flex items-start gap-3">
-                {agent && <AgentAvatar agent={agent} size="sm" />}
+        {items.map((a) => (
+          <li className={clsx("px-5 py-4", a.status !== "pending" && "opacity-75")} key={a.id}>
+            <div className="flex flex-col md:flex-row md:items-start gap-3">
+              <div className="flex items-start gap-3 min-w-0 flex-1">
+                <AgentAvatar agent={BRAIN_AVATAR} size="sm" showStatus={false} />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-sub">
-                    <span className="font-medium text-ink">{agent?.name}</span>
-                    <Badge>{a.level}</Badge>
-                    <Badge tone={RISK_TONE[a.risk]}>{a.risk} risk</Badge>
-                    <span className="num">{a.at}</span>
+                    <span className="font-medium text-ink">Ask the Brain</span>
+                    <Badge tone={ACTION_TONE[a.status]}>{ACTION_STATE[a.status] ?? a.status}</Badge>
+                    <span>{ago(a.created)}</span>
                   </div>
-                  <div className="text-[14.5px] font-semibold text-ink mt-1.5">{a.action}</div>
-                  <p className="text-[13px] text-sub mt-1 leading-relaxed">{a.rationale}</p>
+                  <div className="text-[14.5px] font-semibold text-ink mt-1.5">{ACTION_LABELS[a.kind] ?? a.label}</div>
+                  <p className="text-[13px] text-sub mt-0.5 leading-relaxed">{a.reason}</p>
+                  <dl className="mt-2 rounded-[10px] bg-muted px-3 py-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[13px]">
+                    {actionDetails(a).filter(([, v]) => v).map(([k, v]) => (
+                      <React.Fragment key={k}><dt className="text-sub">{k}</dt><dd className="text-ink whitespace-pre-wrap break-words">{v}</dd></React.Fragment>
+                    ))}
+                  </dl>
+                  {a.status !== "pending" && a.result && <p className={clsx("text-[12.5px] mt-1.5", a.status === "failed" ? "text-red-600" : "text-sub")}>{a.result}</p>}
                 </div>
-                <Badge tone={yr(a.state)}>{a.state}</Badge>
               </div>
-            </li>
-          );
-        })}
+              {a.status === "pending" && (
+                <div className="flex gap-2 shrink-0 md:pt-6">
+                  <button className="btn" disabled={busy === a.id} onClick={() => decide(a.id, false)}><XIcon size={14} />Reject</button>
+                  <button className="btn-primary" disabled={busy === a.id} onClick={() => decide(a.id, true)}><CheckIcon size={14} />{busy === a.id ? "Working…" : "Approve"}</button>
+                </div>
+              )}
+            </div>
+          </li>
+        ))}
       </ul>
     </Panel>
   );
@@ -146,15 +187,15 @@ function ApprovalCenterPage() {
 
   const replyDrafts = CONVERSATIONS.filter(awaitingApproval);
   const repliesWaiting = replyDrafts.filter((c) => !decided[c.id]).length;
-  const emailActions = agentActions.filter((a) => EMAIL_AGENTS.has(a.agent));
-  const agentWaiting = emailActions.filter((a) => a.state === "Needs approval").length;
+  const actions = useBackend("/api/approvals", []);
+  const agentWaiting = actions.data.filter((a) => a.status === "pending").length;
   const negative = replyDrafts.filter((c) => c.sentiment === "Negative" && !decided[c.id]).length;
 
   return (
     <React.Fragment>
       <PageHeader
         title="Approval Center"
-        sub="Every email waiting for your decision: reply drafts, campaign drafts and email agent actions."
+        sub="Everything waiting for your decision: reply drafts, campaign drafts and actions the agents proposed."
         actions={<Segmented value={view} onChange={setView} options={[
           { value: "all", label: "All" },
           { value: "replies", label: "Reply drafts" },
@@ -189,8 +230,8 @@ function ApprovalCenterPage() {
 
       {(view === "all" || view === "agents") && (
         <section className="section" id="agent-actions">
-          <QueueHead icon={BotIcon} title="Email agent actions" sub="What the reply, deliverability and compliance agents did or want to do." count={agentWaiting} />
-          <AgentActions items={emailActions} />
+          <QueueHead icon={BotIcon} title="Agent actions" sub="Actions the Brain proposed. Nothing runs until you approve it." count={agentWaiting} to="/agents/activity" linkLabel="Agent activity" />
+          <AgentActions actions={actions} />
         </section>
       )}
     </React.Fragment>

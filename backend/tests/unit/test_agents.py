@@ -115,10 +115,15 @@ def test_analyzer_has_no_instantly_or_luma_writes() -> None:
     assert writes == {"save_report", "save_campaign_insights"}
 
 
-def test_assistants_have_no_tools() -> None:
-    for d in registry.DEFINITIONS:
-        if d.kind == "assistant":
-            assert d.tools == () and d.status == "live"
+def test_brain_reads_everything_but_never_sends_or_changes_by_itself() -> None:
+    d = registry.definition("brain")
+    assert d.status == "live" and d.tool_server == "app/brain/tools.py"
+    access = {t.name: t.access for t in d.tools}
+    assert "send" not in access.values()
+    writes = {n for n, a in access.items() if a == "write"}
+    assert writes == {"remember"}  # its own memory only
+    assert access["propose_action"] == "human"
+    assert "Approval Center" in next(t.guard for t in d.tools if t.name == "propose_action")
 
 
 def test_no_tool_name_hints_at_luma_writes() -> None:
@@ -152,7 +157,7 @@ def test_limits_come_from_settings() -> None:
     s = Settings(_env_file=None, HEAD_MAX_TURNS=7, SPECIALIST_MAX_BUDGET_USD=0.4)  # type: ignore[call-arg]
     assert registry.spec_for("orchestrator", s).max_turns == 7
     assert registry.spec_for("reply_agent", s).max_budget_usd == 0.4
-    assert registry.spec_for("brain", s).max_turns == 2
+    assert registry.spec_for("brain", s).max_budget_usd == 0.4  # has tools: specialist limits
     assert registry.spec_for("reply_agent", s).model == s.DEFAULT_MODEL
 
 

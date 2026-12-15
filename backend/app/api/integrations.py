@@ -1,8 +1,11 @@
 """Integrations: which services have credentials set, plus third-party integrations the admin adds.
 
 Booleans only: no key, token or URL ever leaves the server. A custom integration stores its name, what it is
-for, an optional HTTPS address and the NAME of the environment variable that holds its key. The key itself
-goes in backend/.env, never through this API.
+for, an optional HTTPS address and the NAME of the environment variable that holds its key.
+
+Keys can be pasted on the Integrations page: `PUT /api/integrations/keys/{NAME}` writes them to
+backend/.env (git-ignored) and the running process, only from this machine and only for known key names.
+Nothing ever reads a key back out.
 """
 
 from __future__ import annotations
@@ -13,11 +16,13 @@ import re
 from pathlib import Path
 from typing import Literal
 
+import dotenv
 from dotenv import dotenv_values
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field, field_validator
 
 from agents.skills import _write_atomic
+from app.local_data import require_local
 from app.settings import get_settings
 
 router = APIRouter(prefix="/api/integrations", tags=["integrations"])
@@ -29,6 +34,14 @@ MAX_CUSTOM = 50
 # Only key-like variable names, so this endpoint can't be used to probe arbitrary environment variables.
 KEY_ENV = re.compile(r"^[A-Z][A-Z0-9_]{1,60}_(KEY|TOKEN|SECRET)$")
 BUILTIN_KEYS = {"claude", "instantly", "luma", "google", "database", "storage"}
+# Keys the Integrations page may set for the built-in services.
+BUILTIN_KEY_NAMES = {
+    "ANTHROPIC_API_KEY",
+    "INSTANTLY_API_KEY",
+    "LUMA_API_KEY",
+    "GOOGLE_OAUTH_CLIENT_ID",
+    "GOOGLE_OAUTH_CLIENT_SECRET",
+}
 
 Category = Literal[
     "Email", "CRM", "Events", "Data & enrichment", "Messaging", "Calendar", "Analytics", "AI", "Other"
@@ -146,6 +159,57 @@ async def add_custom(body: CustomIn) -> CustomOut:
     rows.append(row)
     _save(rows)
     return _out(row)
+
+
+class KeyIn(BaseModel):
+    value: str = Field(min_length=1, max_length=4096)
+
+    @field_validator("value")
+    @classmethod
+    def _plain(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("is empty")
+        if re.search(r"[\s\"'\\`$]|[\x00-\x1f\x7f]", v):
+            raise ValueError("must be a single key with no spaces, quotes or line breaks")
+        return v
+
+
+def _settable_keys() -> set[str]:
+    """Built-in key names plus the key name of every custom integration. Nothing else can be written."""
+    return BUILTIN_KEY_NAMES | {r["key_env"] for r in _load() if r.get("key_env")}
+
+
+def _check_key_name(name: str) -> None:
+    if name not in _settable_keys():
+        raise HTTPException(404, f"{name} is not a key this page manages. Add the integration first.")
+
+
+@router.get("/keys")
+async def key_status() -> dict[str, bool]:
+    """Which managed keys are set. Names and booleans only."""
+    return {name: _key_is_set(name) for name in sorted(_settable_keys())}
+
+
+@router.put("/keys/{name}", dependencies=[Depends(require_local)])
+async def set_key(name: str, body: KeyIn) -> dict[str, bool]:
+    _check_key_name(name)
+    ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
+    ENV_FILE.touch(exist_ok=True)
+    dotenv.set_key(ENV_FILE, name, body.value, quote_mode="never")
+    os.environ[name] = body.value
+    get_settings.cache_clear()
+    return {"configured": True}
+
+
+@router.delete("/keys/{name}", dependencies=[Depends(require_local)])
+async def remove_key(name: str) -> dict[str, bool]:
+    _check_key_name(name)
+    if ENV_FILE.is_file():
+        dotenv.unset_key(ENV_FILE, name, quote_mode="never")
+    os.environ.pop(name, None)
+    get_settings.cache_clear()
+    return {"configured": _key_is_set(name)}
 
 
 @router.delete("/custom/{integration_id}", status_code=204)

@@ -3,29 +3,32 @@
   Status is real: the backend reports which keys are set (GET /api/integrations, booleans only),
   and app storage is connected when the Supabase values are in frontend/.env.local.
   "Add integration" registers any third-party service (GET/POST/DELETE /api/integrations/custom),
-  starting from a template or from scratch. The page only ever asks for the NAME of the key's
-  environment variable; the key itself goes in backend/.env.
+  starting from a template or from scratch.
+  Connecting: paste a key on a card (PUT /api/integrations/keys/NAME, saved in backend/.env and never shown
+  again), or sign in with Google for Google Sheets (the token stays on the backend).
 */
 import React from "react";
 import clsx from "clsx";
 import {
   Check as CheckIcon, ChevronDown as ChevronDownIcon, CircleCheck as CircleCheckIcon, CircleDashed as CircleDashedIcon,
-  Copy as CopyIcon, Plus as PlusIcon, RefreshCw as RefreshIcon, Search as SearchIcon, Server as ServerIcon,
+  Copy as CopyIcon, KeyRound as KeyIcon, LogIn as LogInIcon, Plus as PlusIcon, RefreshCw as RefreshIcon, Search as SearchIcon, Server as ServerIcon,
   Trash2 as Trash2Icon, TriangleAlert as AlertIcon,
 } from "lucide-react";
 import { Badge, ConfirmDialog, Drawer, PageHeader } from "../../components/ui.jsx";
 import { supabaseDb } from "../../lib/supabaseStore.js";
+import { connectGoogle, disconnectGoogle, removeKey, saveKey, useBackend } from "../../lib/brain.js";
 
 const BASE = import.meta.env.VITE_API_URL ?? "";
 
-/* Built-in services. `vars` are the environment variable names to set; `where` is the file. */
+/* Built-in services. `vars` are the environment variable names to set; `where` is the file.
+   `paste`: the backend accepts these keys from the page. `plain`: the value is not a secret (shown as text). */
 const SERVICES = [
   { key: "storage", name: "Supabase", label: "App storage", group: "Core", mono: "Sb", hue: "#3ECF8E", what: "Saves workflows and settings for the whole team.", vars: ["VITE_SUPABASE_URL", "VITE_SUPABASE_ANON_KEY"], where: "frontend/.env.local" },
   { key: "database", name: "Supabase", label: "Backend database", group: "Core", mono: "DB", hue: "#3ECF8E", what: "Leads, replies, events and agent runs.", vars: ["DATABASE_URL"], where: "backend/.env" },
-  { key: "claude", name: "Claude", label: "AI", group: "Core", mono: "Cl", hue: "#D97757", what: "Runs the agents and answers questions in Ask the Brain.", vars: ["ANTHROPIC_API_KEY"], where: "backend/.env" },
-  { key: "instantly", name: "Instantly", label: "Cold email", group: "Data sources", mono: "In", hue: "#2D6BFF", what: "Campaigns, replies and sending accounts.", vars: ["INSTANTLY_API_KEY"], where: "backend/.env" },
-  { key: "luma", name: "Luma", label: "Events", group: "Data sources", mono: "Lu", hue: "#B54CFF", what: "Events and registrations.", vars: ["LUMA_API_KEY"], where: "backend/.env" },
-  { key: "google", name: "Google", label: "Team sign-in", group: "Data sources", mono: "G", hue: "#EA4335", what: "Team sign-in to this dashboard.", vars: ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"], where: "backend/.env" },
+  { key: "claude", name: "Claude", label: "AI", group: "Core", mono: "Cl", hue: "#D97757", what: "Runs the agents and answers questions in Ask the Brain.", vars: ["ANTHROPIC_API_KEY"], where: "backend/.env", paste: true },
+  { key: "instantly", name: "Instantly", label: "Cold email", group: "Data sources", mono: "In", hue: "#2D6BFF", what: "Campaigns, replies and sending accounts.", vars: ["INSTANTLY_API_KEY"], where: "backend/.env", paste: true },
+  { key: "luma", name: "Luma", label: "Events", group: "Data sources", mono: "Lu", hue: "#B54CFF", what: "Events and registrations.", vars: ["LUMA_API_KEY"], where: "backend/.env", paste: true },
+  { key: "google", name: "Google Sheets", label: "Sign in with Google", group: "Data sources", mono: "GS", hue: "#0F9D58", what: "The Brain reads your sheets and, once you approve, adds rows.", vars: ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"], plain: ["GOOGLE_OAUTH_CLIENT_ID"], where: "backend/.env", paste: true, oauth: true },
 ];
 
 /* Quick starts for the Add drawer. Values must pass the backend's checks. */
@@ -37,7 +40,6 @@ const TEMPLATES = [
   { name: "Clay", category: "Data & enrichment", purpose: "Enrich lead lists with company data.", base_url: "", key_env: "CLAY_API_KEY" },
   { name: "Slack", category: "Messaging", purpose: "Post hot leads and alerts to a team channel.", base_url: "https://slack.com/api", key_env: "SLACK_BOT_TOKEN" },
   { name: "Calendly", category: "Calendar", purpose: "Track meetings booked from replies.", base_url: "https://api.calendly.com", key_env: "CALENDLY_TOKEN" },
-  { name: "Google Sheets", category: "Analytics", purpose: "Export campaign results to a shared sheet.", base_url: "https://sheets.googleapis.com", key_env: "GOOGLE_SHEETS_KEY" },
 ];
 
 const CATEGORIES = ["Email", "CRM", "Events", "Data & enrichment", "Messaging", "Calendar", "Analytics", "AI", "Other"];
@@ -90,16 +92,18 @@ function useCustomIntegrations(version) {
   return state;
 }
 
-function statusOf(service, backend) {
+function statusOf(service, backend, google) {
   if (service.key === "storage") return supabaseDb ? "connected" : "missing";
   if (backend.loading) return "checking";
   if (backend.offline) return "unknown";
+  if (service.oauth) return google?.connected ? "connected" : backend.byKey[service.key] ? "ready" : "missing";
   return backend.byKey[service.key] ? "connected" : "missing";
 }
 
 const STATUS = {
   connected: { tone: "good", icon: CircleCheckIcon, label: "Connected" },
   missing: { tone: "neutral", icon: CircleDashedIcon, label: "Not connected" },
+  ready: { tone: "warn", icon: LogInIcon, label: "Ready to sign in" },
   unknown: { tone: "warn", icon: AlertIcon, label: "Can't check" },
   checking: { tone: "neutral", icon: CircleDashedIcon, label: "Checking…" },
   nokey: { tone: "neutral", icon: CircleDashedIcon, label: "No key needed" },
@@ -144,9 +148,88 @@ function CopyChip({ text }) {
   );
 }
 
+/* ---------------------------------------------------------------- paste a key */
+
+/** One key: paste and save, or remove. The value goes straight to the backend and is never shown again. */
+function KeyForm({ name, isSet, plain = false, disabled, onChange }) {
+  const [value, setValue] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState(null);
+  const run = async (fn) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+      setValue("");
+      onChange?.();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const submit = (e) => { e.preventDefault(); if (value.trim()) run(() => saveKey(name, value.trim())); };
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-mono text-[11.5px] text-ink truncate">{name}</span>
+        {isSet && <span className="text-[11.5px] text-emerald-600 flex items-center gap-1 shrink-0"><CheckIcon size={12} />Saved</span>}
+      </div>
+      <div className="flex gap-1.5">
+        <input
+          type={plain ? "text" : "password"}
+          className="input flex-1 min-w-0 !h-8 !text-[13px] font-mono"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder={isSet ? "Paste a new value to replace it" : plain ? "Paste the value" : "Paste the key"}
+          autoComplete="off"
+          spellCheck={false}
+          disabled={disabled || busy}
+          aria-label={`${name} value`}
+        />
+        <button type="submit" className="btn-primary !h-8 !py-0 !px-2.5 !text-xs shrink-0" disabled={disabled || busy || !value.trim()}>{busy ? "Saving…" : "Save"}</button>
+        {isSet && (
+          <button type="button" className="btn !h-8 !p-0 !w-8 justify-center shrink-0" title={`Remove ${name}`} aria-label={`Remove ${name}`} disabled={disabled || busy} onClick={() => run(() => removeKey(name))}>
+            <Trash2Icon size={13} />
+          </button>
+        )}
+      </div>
+      {error && <span className="text-[12px] text-danger" role="alert">{error}</span>}
+    </form>
+  );
+}
+
+/** Google Sheets: the OAuth client (two values), then a real Google sign-in. */
+function GoogleConnect({ google, configured, offline, onChange }) {
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState(null);
+  if (google.connected) {
+    const disconnect = async () => {
+      setBusy(true);
+      setError(null);
+      try { await disconnectGoogle(); onChange(); } catch (e) { setError(e.message); } finally { setBusy(false); }
+    };
+    return (
+      <div className="flex flex-col gap-2 rounded-[10px] bg-emerald-500/10 px-3 py-2.5">
+        <span className="text-[13px] text-ink">Signed in{google.email ? <> as <span className="font-medium">{google.email}</span></> : ""}.</span>
+        <button type="button" className="btn !py-1 !text-xs self-start" disabled={busy || offline} onClick={disconnect}>{busy ? "Disconnecting…" : "Disconnect"}</button>
+        {error && <span className="text-[12px] text-danger" role="alert">{error}</span>}
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-1.5">
+      <button type="button" className="btn-primary !text-[13px] justify-center" disabled={!configured || offline} onClick={connectGoogle}>
+        <LogInIcon size={14} />Connect with Google
+      </button>
+      <span className="text-[11.5px] text-sub">{configured ? "Opens Google's sign-in. Choose the account whose sheets the Brain may use." : "Save the client ID and secret above first."}</span>
+    </div>
+  );
+}
+
 /* ---------------------------------------------------------------- built-in service card */
 
-function ServiceCard({ s, status }) {
+function ServiceCard({ s, status, keys, google, offline, onChange }) {
   const [open, setOpen] = React.useState(false);
   const connected = status === "connected";
   return (
@@ -164,17 +247,33 @@ function ServiceCard({ s, status }) {
       <div className="mt-3 flex items-center justify-between gap-2">
         <StatusPill status={status} />
         <button type="button" className="btn !py-1 !px-2 !text-xs" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-          {connected ? "Details" : "How to connect"}
+          {connected ? "Manage" : "Connect"}
           <ChevronDownIcon size={13} className={clsx("transition-transform duration-200", open && "rotate-180")} />
         </button>
       </div>
       <div className={clsx("grid transition-[grid-template-rows,opacity] duration-300 ease-spring", open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")} {...(open ? {} : { inert: "" })}>
         <div className="min-h-0 overflow-hidden">
-          <div className="mt-3 pt-3 border-t border-line text-xs text-sub flex flex-col gap-2">
-            <span>{connected ? "Set in" : "Add to"} <code className="text-ink">{s.where}</code>:</span>
-            <div className="flex flex-wrap gap-1.5">{s.vars.map((v) => <CopyChip key={v} text={v} />)}</div>
-            {!connected && <span>Then restart {s.where.startsWith("frontend") ? "the frontend" : "the backend"} and press Refresh.</span>}
-          </div>
+          {s.paste ? (
+            <div className="mt-3 pt-3 border-t border-line text-xs text-sub flex flex-col gap-3">
+              {s.oauth && (
+                <span>
+                  1. In Google Cloud, create an OAuth client (type “Web application”), turn on the Google Sheets API, and add this
+                  redirect address: <span className="inline-block mt-1"><CopyChip text={google.redirect_uri ?? "http://localhost:8000/api/google/callback"} /></span>
+                </span>
+              )}
+              {s.oauth && <span>2. Paste its client ID and secret:</span>}
+              {s.vars.map((v) => <KeyForm key={v} name={v} isSet={!!keys[v]} plain={s.plain?.includes(v)} disabled={offline} onChange={onChange} />)}
+              {s.oauth && <span>3. Sign in:</span>}
+              {s.oauth && <GoogleConnect google={google} configured={!!keys.GOOGLE_OAUTH_CLIENT_ID && !!keys.GOOGLE_OAUTH_CLIENT_SECRET} offline={offline} onChange={onChange} />}
+              {offline ? <span className="text-amber-600">Start the backend to save keys.</span> : <span className="flex items-center gap-1.5"><KeyIcon size={12} />Saved on the server only. It is never shown again.</span>}
+            </div>
+          ) : (
+            <div className="mt-3 pt-3 border-t border-line text-xs text-sub flex flex-col gap-2">
+              <span>{connected ? "Set in" : "Add to"} <code className="text-ink">{s.where}</code>:</span>
+              <div className="flex flex-wrap gap-1.5">{s.vars.map((v) => <CopyChip key={v} text={v} />)}</div>
+              {!connected && <span>Then restart {s.where.startsWith("frontend") ? "the frontend" : "the backend"} and press Refresh.</span>}
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -183,7 +282,7 @@ function ServiceCard({ s, status }) {
 
 /* ---------------------------------------------------------------- third-party card */
 
-function CustomCard({ r, onRemove }) {
+function CustomCard({ r, onRemove, onChange }) {
   return (
     <div className="card p-4 flex flex-col min-w-0">
       <div className="flex items-start gap-3">
@@ -202,7 +301,7 @@ function CustomCard({ r, onRemove }) {
         {r.key_env && <CopyChip text={r.key_env} />}
         {r.base_url && <span className="text-xs text-sub truncate min-w-0" title={r.base_url}>{r.base_url.replace(/^https:\/\//, "")}</span>}
       </div>
-      {r.status === "missing" && <p className="mt-2 text-xs text-sub">Add <code className="text-ink">{r.key_env}=your-key</code> to <code className="text-ink">backend/.env</code>, restart the backend and press Refresh.</p>}
+      {r.key_env && <div className="mt-3"><KeyForm name={r.key_env} isSet={r.configured} onChange={onChange} /></div>}
     </div>
   );
 }
@@ -244,7 +343,7 @@ function AddIntegrationDrawer({ open, onClose, onAdded, existing }) {
       open={open}
       onClose={onClose}
       title="Add an integration"
-      sub="Pick a common service or describe your own. You'll add its key to the server yourself."
+      sub="Pick a common service or describe your own, then paste its key on its card."
       footer={
         <div className="flex justify-end gap-2">
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
@@ -306,12 +405,11 @@ function AddIntegrationDrawer({ open, onClose, onAdded, existing }) {
         <label className={field}>
           <span className="font-medium">Key variable name <span className="text-sub font-normal">(optional)</span></span>
           <input className={clsx("input w-full font-mono", !keyOk && "!border-danger")} value={form.key_env} onChange={(e) => setForm((f) => ({ ...f, key_env: e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, "_") }))} placeholder="HUBSPOT_API_KEY" maxLength={64} autoComplete="off" spellCheck={false} aria-invalid={!keyOk} />
-          <span className={clsx("text-xs", keyOk ? "text-sub" : "text-danger")}>{keyOk ? "The name only, ending in _KEY, _TOKEN or _SECRET. Never paste the key here." : "End the name with _KEY, _TOKEN or _SECRET."}</span>
+          <span className={clsx("text-xs", keyOk ? "text-sub" : "text-danger")}>{keyOk ? "The name to store it under, ending in _KEY, _TOKEN or _SECRET. Not the key itself." : "End the name with _KEY, _TOKEN or _SECRET."}</span>
         </label>
         {form.key_env && keyOk && (
           <div className="rounded-[10px] bg-muted px-3 py-2.5 text-xs text-sub">
-            After adding, put this line in <code className="text-ink">backend/.env</code> with your real key after the = sign:
-            <div className="mt-1.5"><CopyChip text={`${form.key_env}=`} /></div>
+            After adding, paste the key on the integration's card. It is saved on the server as <code className="text-ink">{form.key_env}</code> and never shown again.
           </div>
         )}
         {error && <p className="text-sm text-danger" role="alert">{error}</p>}
@@ -329,6 +427,10 @@ function IntegrationsSettingsPage() {
   const [version, setVersion] = React.useState(0);
   const backend = useBackendIntegrations(version);
   const custom = useCustomIntegrations(version);
+  const keyState = useBackend(`/api/integrations/keys?v=${version}`, {});
+  const googleState = useBackend(`/api/google/status?v=${version}`, {});
+  const keys = keyState.data ?? {};
+  const google = googleState.data ?? {};
   const [adding, setAdding] = React.useState(false);
   const [removing, setRemoving] = React.useState(null);
   const [note, setNote] = React.useState(null);
@@ -336,7 +438,7 @@ function IntegrationsSettingsPage() {
   const [q, setQ] = React.useState("");
   const refresh = () => setVersion((v) => v + 1);
 
-  const services = SERVICES.map((s) => ({ ...s, status: statusOf(s, backend) }));
+  const services = SERVICES.map((s) => ({ ...s, status: statusOf(s, backend, google) }));
   const customRows = custom.rows.map((r) => ({ ...r, status: r.key_env ? (r.configured ? "connected" : "missing") : "nokey" }));
   const all = [...services, ...customRows];
   const connected = all.filter(isOk).length;
@@ -367,7 +469,7 @@ function IntegrationsSettingsPage() {
     <React.Fragment>
       <PageHeader
         title="Integrations"
-        sub="The services this system uses and whether each is set up. Keys stay on the server; this page only shows whether they're set."
+        sub="Connect a service by pasting its API key, or sign in with Google for Sheets. Keys are saved on the server and never shown again."
         actions={
           <div className="flex gap-2">
             <button type="button" className="btn" onClick={refresh}><RefreshIcon size={14} className={clsx((backend.loading || custom.loading) && "animate-spin")} />Refresh</button>
@@ -431,8 +533,8 @@ function IntegrationsSettingsPage() {
       {groups.map(([g, rows]) => (
         <section key={g} className="mb-7">
           <h2 className="text-xs font-semibold uppercase tracking-wide text-sub mb-2.5">{g}</h2>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {rows.map((s) => <ServiceCard key={s.key} s={s} status={s.status} />)}
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 items-start">
+            {rows.map((s) => <ServiceCard key={s.key} s={s} status={s.status} keys={keys} google={google} offline={backend.offline} onChange={refresh} />)}
           </div>
         </section>
       ))}
@@ -441,16 +543,16 @@ function IntegrationsSettingsPage() {
         <section>
           <div className="mb-2.5">
             <h2 className="text-xs font-semibold uppercase tracking-wide text-sub">Third-party</h2>
-            <p className="text-[13px] text-sub mt-1">Services you added. Agents can use one once a connector for it is built; until then this records what it is and whether its key is set.</p>
+            <p className="text-[13px] text-sub mt-1">Services you added. Paste each key on its card. Agents can use one once a connector for it is built.</p>
           </div>
           {note && <p className={clsx("mb-3 text-sm", note.tone === "bad" ? "text-danger" : "text-sub")} role="status">{note.text}</p>}
           {custom.loading ? (
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{[0, 1].map((i) => <div key={i} className="card h-[132px] animate-pulse" />)}</div>
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 items-start">{[0, 1].map((i) => <div key={i} className="card h-[132px] animate-pulse" />)}</div>
           ) : custom.offline ? (
             <div className="card p-6 text-center text-sm text-sub">Start the backend to see and add third-party integrations.</div>
           ) : shownCustom.length ? (
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              {shownCustom.map((r) => <CustomCard key={r.id} r={r} onRemove={setRemoving} />)}
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 items-start">
+              {shownCustom.map((r) => <CustomCard key={r.id} r={r} onRemove={setRemoving} onChange={refresh} />)}
             </div>
           ) : customRows.length ? (
             <div className="card p-6 text-center text-sm text-sub">No third-party integrations match this filter.</div>
@@ -468,13 +570,13 @@ function IntegrationsSettingsPage() {
         open={adding}
         existing={custom.rows}
         onClose={() => setAdding(false)}
-        onAdded={(row) => { setNote({ tone: "ok", text: `Added ${row.name}.${row.key_env && !row.configured ? ` Add ${row.key_env} to backend/.env to finish.` : ""}` }); refresh(); }}
+        onAdded={(row) => { setNote({ tone: "ok", text: `Added ${row.name}.${row.key_env && !row.configured ? " Paste its key on its card to finish." : ""}` }); refresh(); }}
       />
       {removing && (
         <ConfirmDialog
           danger={true}
           title={`Remove ${removing.name}?`}
-          body={<p>This removes it from the list. Its key, if any, stays in backend/.env until you delete it there.</p>}
+          body={<p>This removes it from the list. If you saved a key for it, remove the key on its card first.</p>}
           confirm="Remove"
           onConfirm={remove}
           onCancel={() => setRemoving(null)}

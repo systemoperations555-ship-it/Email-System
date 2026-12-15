@@ -13,6 +13,8 @@ frontend/dist/
 
 # Backend
 backend/.venv/
+# Local Brain memory, chats, activity, approvals and the Google Sheets token
+backend/data/
 __pycache__/
 *.pyc
 .pytest_cache/

@@ -1,5 +1,20 @@
 # Changelog
 
+## Ask the Brain with tools, memory and approvals; connect from the Integrations page (2026-12-15)
+
+- The Brain now has tools (`app/brain/tools.py`, an in-process MCP server): every agent's setup, skills and
+  activity; its memory and earlier chats; live Instantly campaigns, analytics, emails and leads; Luma events
+  and registrations; Google Sheets. `claude.py` still blocks every built-in tool and allows only these.
+- It can only propose outside actions (pause or start a campaign, reply to a lead, add a sheet row). Each waits
+  in the Approval Center (`GET /api/approvals`, approve or reject, local requests only). Replies still need
+  `OUTBOUND_SEND_ENABLED=true`.
+- Memory and chats (`/api/brain/memory`, `/api/brain/chats`) and an activity log (`/api/activity`) are kept as
+  JSON in `backend/data/` (git-ignored). The Memory and Agent Activity pages show them.
+- Integrations: paste a key on a card (`PUT/DELETE /api/integrations/keys/{NAME}`, written to `backend/.env`,
+  never read back, local requests only). Google Sheets connects with Google sign-in (`/api/google/connect`,
+  `/callback`, `/status`); add `GOOGLE_OAUTH_REDIRECT_URI` (default `http://localhost:8000/api/google/callback`)
+  to the OAuth client's redirect URIs.
+
 ## Skill editing (2026-12-14)
 
 - `PUT /api/skills/{name}` changes a skill's description and instructions, with the same checks as uploads.

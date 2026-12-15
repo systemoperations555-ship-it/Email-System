@@ -53,19 +53,20 @@ def test_behavior_validation(client: TestClient) -> None:
     assert client.put("/api/agents/nobody/behavior", json={"text": "x"}).status_code == 404
 
 
-async def test_assistant_call_uses_saved_behavior_and_no_tools_note(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_brain_call_uses_saved_behavior_and_its_tools(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     client.put("/api/agents/brain/behavior", json={"text": "CUSTOM BRAIN RULES"})
     seen: dict = {}
 
-    async def fake_run(role, system, prompt, settings):
-        seen.update(role=role, system=system)
+    async def fake_run(role, system, prompt, settings, **kw):
+        seen.update(role=role, system=system, **kw)
         return SimpleNamespace(text="ok", model="m", cost_usd=0.0)
 
     monkeypatch.setattr(ai_api, "run_claude", fake_run)
     out = await ai_api._call("brain", "hello")
     assert out.text == "ok"
     assert seen["system"].startswith("CUSTOM BRAIN RULES")
-    assert skills.NO_TOOLS_NOTE in seen["system"]
+    assert skills.NO_TOOLS_NOTE not in seen["system"]
+    assert "mcp__brain__search_memory" in seen["allowed_tools"] and "brain" in seen["mcp_servers"]
     assert '<skill name="campaign-kpis">' in seen["system"]
 
 

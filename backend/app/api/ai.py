@@ -1,11 +1,14 @@
 """Claude-powered Ask the Brain endpoint for the React app.
 
-Read-only: it returns text and never sends anything.
+The Brain reads everything through its tools (app/brain/tools.py) and remembers chats, but never sends or
+changes anything outside this app: actions it proposes wait in the Approval Center for a person.
 
 Admin sign-in arrives with M5; until then run the API on localhost only.
 """
 
 from __future__ import annotations
+
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -13,6 +16,9 @@ from pydantic import BaseModel, Field
 from agents.registry import definition, prompt_for, skills_for
 from agents.skills import with_skills
 from app.ai.claude import ClaudeCallFailed, ClaudeNotConfigured, run_claude, sdk_version
+from app.brain import approvals, store
+from app.brain import tools as brain_tools
+from app.local_data import now_iso
 from app.settings import get_settings
 
 router = APIRouter(prefix="/api/ai", tags=["ai"])
@@ -27,12 +33,18 @@ class AiStatus(BaseModel):
 class AskIn(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     context: str | None = Field(None, max_length=20000)
+    # True when the question continues the conversation on screen: the last answers are then sent along.
+    follow_up: bool = False
 
 
 class AiOut(BaseModel):
     text: str
     model: str
     cost_usd: float | None
+    tools: list[str] = Field(
+        default_factory=list
+    )  # tools the Brain used, in order (no "mcp__brain__" prefix)
+    actions: list[dict[str, Any]] = Field(default_factory=list)  # actions it queued for approval
 
 
 @router.get("/status")
@@ -43,20 +55,70 @@ async def status() -> AiStatus:
     )
 
 
-async def _call(role: str, prompt: str) -> AiOut:
-    system = with_skills(prompt_for(role) or "", skills_for(role), has_tools=bool(definition(role).tools))
+async def _call(role: str, prompt: str, summary: str | None = None) -> AiOut:
+    has_tools = bool(definition(role).tools)
+    system = with_skills(prompt_for(role) or "", skills_for(role), has_tools=has_tools)
+    used: list[str] = []
+    started = now_iso()
+    before = {a["id"] for a in approvals.approvals()}
+    kwargs: dict[str, Any] = {}
+    if role == "brain":
+        kwargs = {
+            "mcp_servers": {brain_tools.SERVER: brain_tools.server()},
+            "allowed_tools": brain_tools.tool_names(),
+            "tool_log": used,
+        }
     try:
-        r = await run_claude(role, system, prompt, get_settings())
+        r = await run_claude(role, system, prompt, get_settings(), **kwargs)
     except ClaudeNotConfigured as exc:
-        raise HTTPException(503, "Claude is not configured: set ANTHROPIC_API_KEY in backend/.env") from exc
+        raise HTTPException(
+            503, "Claude is not configured: add the Claude key on the Integrations page"
+        ) from exc
     except ClaudeCallFailed as exc:
+        store.record_activity(
+            role,
+            "ask",
+            summary or prompt[:200],
+            status="failed",
+            tools=_short(used),
+            cost_usd=exc.cost_usd,
+            error=exc.reason,
+            started=started,
+        )
         code = 504 if exc.reason == "deadline" else 502
         hint = " Try again in a moment." if exc.retryable else ""
         raise HTTPException(code, f"Claude call failed ({exc.reason}).{hint}") from exc
-    return AiOut(text=r.text, model=r.model, cost_usd=r.cost_usd)
+    names = _short(used)
+    queued = [a for a in approvals.approvals() if a["id"] not in before]
+    store.record_activity(
+        role, "ask", summary or prompt[:200], tools=names, cost_usd=r.cost_usd, started=started
+    )
+    return AiOut(text=r.text, model=r.model, cost_usd=r.cost_usd, tools=names, actions=queued)
+
+
+def _short(names: list[str]) -> list[str]:
+    prefix = f"mcp__{brain_tools.SERVER}__"
+    return [n.removeprefix(prefix) for n in names]
+
+
+def _brain_prompt(body: AskIn) -> str:
+    """The question, plus what the Brain should not have to look up: relevant memories and the last chats."""
+    parts = []
+    mems = store.search_memory(body.question, limit=8)
+    if mems:
+        parts.append("Things you remember that may matter:\n" + "\n".join(f"- {m['text']}" for m in mems))
+    recent = store.chats(3) if body.follow_up else []
+    if recent:
+        lines = [f"Q: {c['question']}\nA: {c['answer'][:600]}" for c in reversed(recent)]
+        parts.append("The last messages in this chat (oldest first):\n" + "\n\n".join(lines))
+    if body.context:
+        parts.append(f"Data shown on the page:\n{body.context}")
+    parts.append(f"Question: {body.question}")
+    return "\n\n".join(parts)
 
 
 @router.post("/ask")
 async def ask(body: AskIn) -> AiOut:
-    prompt = f"Context:\n{body.context or '(none provided)'}\n\nQuestion: {body.question}"
-    return await _call("brain", prompt)
+    out = await _call("brain", _brain_prompt(body), summary=body.question)
+    store.save_chat(body.question, out.text, out.tools, out.cost_usd)
+    return out

@@ -4,7 +4,9 @@ Each call starts its own Claude Code CLI subprocess. The SDK's defaults suit a d
 server, so every call here (see docs/agent-sdk-notes.md):
 
 - has no built-in tools (`tools=[]` plus a `disallowed_tools` backstop) and a PreToolUse hook that denies
-  any tool call and fails closed (`on_failure="block"`), so Claude can only return text;
+  any tool call and fails closed (`on_failure="block"`), so Claude can only return text. The one exception:
+  a caller may pass in-process MCP tools (the Brain's, app/brain/tools.py); the hook then allows exactly
+  those names and still denies every other tool;
 - loads no settings, skills, CLAUDE.md files or MCP servers from the machine;
 - sends lead text verbatim (`verbatim_prompts=True`): no `@path` file expansion, no slash commands;
 - runs in a private temp directory (`cwd` and `CLAUDE_CONFIG_DIR`), deleted afterwards, so transcripts
@@ -12,7 +14,8 @@ server, so every call here (see docs/agent-sdk-notes.md):
 - passes no other secrets from the server environment to the subprocess;
 - has a hard wall-clock deadline and keeps the cost and reason of failed runs.
 
-Nothing here sends email or writes anywhere: callers get text back and a person decides what happens next.
+Nothing here sends email: callers get text back, and any outside action the Brain proposes waits for a person
+to approve it (app/brain/approvals.py).
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ from claude_agent_sdk import (
     ResultError,
     ResultMessage,
     TextBlock,
+    ToolUseBlock,
     query,
 )
 
@@ -109,6 +113,24 @@ async def deny_all_tools(
     }
 
 
+def allow_only(names: frozenset[str]) -> Any:
+    """A PreToolUse hook that lets through only the named in-process tools and denies everything else."""
+
+    async def hook(hook_input: HookInput, tool_use_id: str | None, context: HookContext) -> HookJSONOutput:
+        name = str(hook_input.get("tool_name", ""))
+        if name in names:
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}}
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": f"{name} is not one of your tools.",
+            }
+        }
+
+    return hook
+
+
 def scrubbed_env(settings: Settings, config_dir: Path) -> dict[str, str]:
     if settings.ANTHROPIC_API_KEY is None:
         raise ClaudeNotConfigured("ANTHROPIC_API_KEY is not set")
@@ -133,21 +155,26 @@ def build_options(
     *,
     run_dir: Path,
     stderr_sink: Any = None,
+    mcp_servers: dict[str, Any] | None = None,
+    allowed_tools: list[str] | None = None,
 ) -> ClaudeAgentOptions:
+    """No built-in tools, ever. `mcp_servers` + `allowed_tools` add in-process tools (the Brain's); the
+    hook then allows exactly those names and still denies everything else."""
     if settings.ANTHROPIC_API_KEY is None:
         raise ClaudeNotConfigured("ANTHROPIC_API_KEY is not set")
     spec = spec_for(role, settings)
     config_dir, work_dir = run_dir / "config", run_dir / "cwd"
+    allowed = [t for t in (allowed_tools or []) if t.startswith("mcp__")]
+    gate = allow_only(frozenset(allowed)) if allowed else deny_all_tools
     return ClaudeAgentOptions(
         model=spec.model,
         system_prompt=system_prompt,
         tools=[],
         disallowed_tools=list(BUILTIN_DENY),
-        allowed_tools=[],
+        allowed_tools=allowed,
+        mcp_servers=dict(mcp_servers or {}) if allowed else {},
         permission_mode="dontAsk",
-        hooks={
-            "PreToolUse": [HookMatcher(matcher=None, hooks=[deny_all_tools], timeout=10, on_failure="block")]
-        },
+        hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[gate], timeout=10, on_failure="block")]},
         max_turns=spec.max_turns,
         max_budget_usd=spec.max_budget_usd,
         setting_sources=[],
@@ -171,7 +198,17 @@ def _retryable(result: ResultMessage | None, failure: str | None) -> bool:
     )
 
 
-async def run_claude(role: str, system_prompt: str, prompt: str, settings: Settings) -> ClaudeResult:
+async def run_claude(
+    role: str,
+    system_prompt: str,
+    prompt: str,
+    settings: Settings,
+    *,
+    mcp_servers: dict[str, Any] | None = None,
+    allowed_tools: list[str] | None = None,
+    tool_log: list[str] | None = None,
+) -> ClaudeResult:
+    """`tool_log`, if given, collects the name of every tool call Claude makes, in order."""
     if settings.ANTHROPIC_API_KEY is None:
         raise ClaudeNotConfigured("ANTHROPIC_API_KEY is not set")
     spec = spec_for(role, settings)
@@ -179,7 +216,15 @@ async def run_claude(role: str, system_prompt: str, prompt: str, settings: Setti
     (run_dir / "config").mkdir()
     (run_dir / "cwd").mkdir()
     stderr_tail: deque[str] = deque(maxlen=50)
-    options = build_options(role, system_prompt, settings, run_dir=run_dir, stderr_sink=stderr_tail.append)
+    options = build_options(
+        role,
+        system_prompt,
+        settings,
+        run_dir=run_dir,
+        stderr_sink=stderr_tail.append,
+        mcp_servers=mcp_servers,
+        allowed_tools=allowed_tools,
+    )
 
     parts: list[str] = []
     result: ResultMessage | None = None
@@ -190,6 +235,8 @@ async def run_claude(role: str, system_prompt: str, prompt: str, settings: Setti
             async for message in query(prompt=prompt, options=options):
                 if isinstance(message, AssistantMessage):
                     parts.extend(block.text for block in message.content if isinstance(block, TextBlock))
+                    if tool_log is not None:
+                        tool_log.extend(b.name for b in message.content if isinstance(b, ToolUseBlock))
                 elif isinstance(message, ResultMessage):
                     result = message  # recorded before any ResultError, so cost is never lost
     except ResultError as exc:
