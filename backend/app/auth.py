@@ -16,6 +16,7 @@ from that same computer: those act as an admin, as before sign-in existed.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -47,9 +48,11 @@ LOCAL_USER = User("this computer", admin=True, approver=True)
 
 
 def supabase_url(s: Settings) -> str | None:
-    """SUPABASE_URL, else worked out from DATABASE_URL (pooler user postgres.<ref>, or db.<ref>.supabase.co)."""
-    if s.SUPABASE_URL:
-        return s.SUPABASE_URL.rstrip("/")
+    """SUPABASE_URL (or VITE_SUPABASE_URL), else worked out from DATABASE_URL (pooler user postgres.<ref>, or db.<ref>.supabase.co)."""
+    # The website's own setting, when the backend runs in the same Vercel project.
+    url = s.SUPABASE_URL or os.environ.get("VITE_SUPABASE_URL")
+    if url:
+        return url.rstrip("/")
     m = re.search(r"//postgres\.([a-z0-9]{20})[:@]", s.DATABASE_URL) or re.search(
         r"@db\.([a-z0-9]{20})\.supabase\.co", s.DATABASE_URL
     )
