@@ -6,7 +6,7 @@
 import React from "react";
 import { PageHeader, Panel, Section } from "../../components/ui.jsx";
 import { useAgentSetup } from "../../lib/agentSetup.js";
-import { EMAIL_CAMPAIGNS, LUMA_EVENTS, useEventMap } from "../../lib/eventMap.js";
+import { EMAIL_CAMPAIGNS, eventById, useEventMap } from "../../lib/eventMap.js";
 
 const COLORS = {
   Campaigns: "rgb(var(--accent))",
@@ -16,7 +16,6 @@ const COLORS = {
   Tools: "#f59e0b",
 };
 
-const EVENT = Object.fromEntries(LUMA_EVENTS.map((e) => [e.id, e]));
 const shortEvent = (e) => (e ? `${e.name.replace(" VC Reverse Pitch", " VCRP")} ${e.date?.slice(5) ?? ""}`.trim() : "");
 /* Agents that work every email campaign's replies and results. */
 const CAMPAIGN_AGENTS = ["inbox_manager", "reply_agent", "followup_agent", "campaign_analyzer"];
@@ -27,7 +26,7 @@ function neighbours(center, { agents, map }) {
   const agentByKey = Object.fromEntries(agents.map((a) => [a.key, a]));
 
   if (center.kind === "campaign") {
-    const ev = EVENT[map[center.id]?.eventId];
+    const ev = eventById(map[center.id]?.eventId);
     if (ev) add({ kind: "event", id: ev.id, label: shortEvent(ev) }, "Events");
     CAMPAIGN_AGENTS.forEach((k) => agentByKey[k] && add({ kind: "agent", id: k, label: agentByKey[k].name }, "Agents"));
   } else if (center.kind === "event") {

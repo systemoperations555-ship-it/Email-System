@@ -33,7 +33,7 @@ ENV_FILE = BACKEND_DIR / ".env"
 MAX_CUSTOM = 50
 # Only key-like variable names, so this endpoint can't be used to probe arbitrary environment variables.
 KEY_ENV = re.compile(r"^[A-Z][A-Z0-9_]{1,60}_(KEY|TOKEN|SECRET)$")
-BUILTIN_KEYS = {"claude", "instantly", "luma", "google", "database", "storage"}
+BUILTIN_KEYS = {"claude", "instantly", "luma", "google", "slack", "database", "storage"}
 # Keys the Integrations page may set for the built-in services.
 BUILTIN_KEY_NAMES = {
     "ANTHROPIC_API_KEY",
@@ -41,6 +41,7 @@ BUILTIN_KEY_NAMES = {
     "LUMA_API_KEY",
     "GOOGLE_OAUTH_CLIENT_ID",
     "GOOGLE_OAUTH_CLIENT_SECRET",
+    "SLACK_BOT_TOKEN",
 }
 
 Category = Literal[
@@ -138,6 +139,7 @@ async def list_integrations() -> list[IntegrationStatus]:
             key="google",
             configured=bool(s.GOOGLE_OAUTH_CLIENT_ID) and s.GOOGLE_OAUTH_CLIENT_SECRET is not None,
         ),
+        IntegrationStatus(key="slack", configured=s.SLACK_BOT_TOKEN is not None),
         IntegrationStatus(key="database", configured=bool(s.DATABASE_URL)),
     ]
 

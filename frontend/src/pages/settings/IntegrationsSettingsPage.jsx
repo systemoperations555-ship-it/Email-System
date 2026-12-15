@@ -5,7 +5,8 @@
   "Add integration" registers any third-party service (GET/POST/DELETE /api/integrations/custom),
   starting from a template or from scratch.
   Connecting: paste a key on a card (PUT /api/integrations/keys/NAME, saved in backend/.env and never shown
-  again), or sign in with Google for Google Sheets (the token stays on the backend).
+  again), or sign in with Google once for Gmail, Google Calendar and Google Sheets (the token stays on the backend).
+  Claude, Instantly, Luma and Slack aren't Google services, so Google sign-in can't connect them: they use a key.
 */
 import React from "react";
 import clsx from "clsx";
@@ -25,10 +26,11 @@ const BASE = import.meta.env.VITE_API_URL ?? "";
 const SERVICES = [
   { key: "storage", name: "Supabase", label: "App storage", group: "Core", mono: "Sb", hue: "#3ECF8E", what: "Saves workflows and settings for the whole team.", vars: ["VITE_SUPABASE_URL", "VITE_SUPABASE_ANON_KEY"], where: "frontend/.env.local" },
   { key: "database", name: "Supabase", label: "Backend database", group: "Core", mono: "DB", hue: "#3ECF8E", what: "Leads, replies, events and agent runs.", vars: ["DATABASE_URL"], where: "backend/.env" },
-  { key: "claude", name: "Claude", label: "AI", group: "Core", mono: "Cl", hue: "#D97757", what: "Runs the agents and answers questions in Ask the Brain.", vars: ["ANTHROPIC_API_KEY"], where: "backend/.env", paste: true },
-  { key: "instantly", name: "Instantly", label: "Cold email", group: "Data sources", mono: "In", hue: "#2D6BFF", what: "Campaigns, replies and sending accounts.", vars: ["INSTANTLY_API_KEY"], where: "backend/.env", paste: true },
-  { key: "luma", name: "Luma", label: "Events", group: "Data sources", mono: "Lu", hue: "#B54CFF", what: "Events and registrations.", vars: ["LUMA_API_KEY"], where: "backend/.env", paste: true },
-  { key: "google", name: "Google Sheets", label: "Sign in with Google", group: "Data sources", mono: "GS", hue: "#0F9D58", what: "The Brain reads your sheets and, once you approve, adds rows.", vars: ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"], plain: ["GOOGLE_OAUTH_CLIENT_ID"], where: "backend/.env", paste: true, oauth: true },
+  { key: "claude", name: "Claude", label: "AI", group: "Core", mono: "Cl", hue: "#D97757", what: "Runs the agents and answers questions in Ask the Brain.", vars: ["ANTHROPIC_API_KEY"], where: "backend/.env", paste: true, how: "Create a key at console.anthropic.com → API keys. Claude has no Google sign-in for API access." },
+  { key: "google", name: "Google", label: "Gmail · Calendar · Sheets", group: "Core", mono: "G", hue: "#4285F4", what: "One Google sign-in: the Brain reads your inbox, calendar and sheets, and sends or adds things only after you approve.", vars: ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"], plain: ["GOOGLE_OAUTH_CLIENT_ID"], where: "backend/.env", paste: true, oauth: true },
+  { key: "instantly", name: "Instantly", label: "Cold email", group: "Data sources", mono: "In", hue: "#2D6BFF", what: "Campaigns, replies and sending accounts.", vars: ["INSTANTLY_API_KEY"], where: "backend/.env", paste: true, how: "In Instantly: Settings → Integrations → API keys → Create (API v2). Instantly's API takes a key, not Google sign-in." },
+  { key: "luma", name: "Luma", label: "Events", group: "Data sources", mono: "Lu", hue: "#B54CFF", what: "Events and registrations.", vars: ["LUMA_API_KEY"], where: "backend/.env", paste: true, how: "In Luma: Calendar → Settings → Developer → API key (needs Luma Plus)." },
+  { key: "slack", name: "Slack", label: "Team chat", group: "Data sources", mono: "Sl", hue: "#611F69", what: "The Brain reads channels and, once you approve, posts updates.", vars: ["SLACK_BOT_TOKEN"], where: "backend/.env", paste: true, how: "At api.slack.com/apps create an app, add bot scopes channels:read, channels:history, groups:read, groups:history and chat:write, press “Install to Workspace”, then copy the Bot User OAuth Token (xoxb-…). Invite the bot to the channels it should read." },
 ];
 
 /* Quick starts for the Add drawer. Values must pass the backend's checks. */
@@ -199,10 +201,13 @@ function KeyForm({ name, isSet, plain = false, disabled, onChange }) {
   );
 }
 
-/** Google Sheets: the OAuth client (two values), then a real Google sign-in. */
+const GOOGLE_SERVICES = { gmail: "Gmail", calendar: "Calendar", sheets: "Sheets" };
+
+/** Google: the OAuth client (two values), then one real Google sign-in for Gmail, Calendar and Sheets. */
 function GoogleConnect({ google, configured, offline, onChange }) {
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState(null);
+  const missing = Object.entries(google.services ?? {}).filter(([, ok]) => !ok).map(([k]) => GOOGLE_SERVICES[k]);
   if (google.connected) {
     const disconnect = async () => {
       setBusy(true);
@@ -212,7 +217,15 @@ function GoogleConnect({ google, configured, offline, onChange }) {
     return (
       <div className="flex flex-col gap-2 rounded-[10px] bg-emerald-500/10 px-3 py-2.5">
         <span className="text-[13px] text-ink">Signed in{google.email ? <> as <span className="font-medium">{google.email}</span></> : ""}.</span>
-        <button type="button" className="btn !py-1 !text-xs self-start" disabled={busy || offline} onClick={disconnect}>{busy ? "Disconnecting…" : "Disconnect"}</button>
+        <div className="flex flex-wrap gap-1.5">
+          {Object.entries(GOOGLE_SERVICES).map(([k, label]) => (
+            <Badge key={k} tone={google.services?.[k] ? "good" : "warn"}>{label}{google.services?.[k] ? "" : " · not allowed"}</Badge>
+          ))}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {missing.length > 0 && <button type="button" className="btn-primary !py-1 !text-xs" disabled={offline} onClick={connectGoogle}><LogInIcon size={13} />Reconnect for {missing.join(", ")}</button>}
+          <button type="button" className="btn !py-1 !text-xs" disabled={busy || offline} onClick={disconnect}>{busy ? "Disconnecting…" : "Disconnect"}</button>
+        </div>
         {error && <span className="text-[12px] text-danger" role="alert">{error}</span>}
       </div>
     );
@@ -222,7 +235,7 @@ function GoogleConnect({ google, configured, offline, onChange }) {
       <button type="button" className="btn-primary !text-[13px] justify-center" disabled={!configured || offline} onClick={connectGoogle}>
         <LogInIcon size={14} />Connect with Google
       </button>
-      <span className="text-[11.5px] text-sub">{configured ? "Opens Google's sign-in. Choose the account whose sheets the Brain may use." : "Save the client ID and secret above first."}</span>
+      <span className="text-[11.5px] text-sub">{configured ? "Opens Google's sign-in. Choose the account whose inbox, calendar and sheets the Brain may use, and tick every permission." : "Save the client ID and secret above first."}</span>
     </div>
   );
 }
@@ -255,10 +268,11 @@ function ServiceCard({ s, status, keys, google, offline, onChange }) {
         <div className="min-h-0 overflow-hidden">
           {s.paste ? (
             <div className="mt-3 pt-3 border-t border-line text-xs text-sub flex flex-col gap-3">
+              {s.how && <span>{s.how}</span>}
               {s.oauth && (
                 <span>
-                  1. In Google Cloud, create an OAuth client (type “Web application”), turn on the Google Sheets API, and add this
-                  redirect address: <span className="inline-block mt-1"><CopyChip text={google.redirect_uri ?? "http://localhost:8000/api/google/callback"} /></span>
+                  1. In Google Cloud, turn on the Gmail, Google Calendar and Google Sheets APIs, add yourself as a test user on the
+                  OAuth consent screen, then create an OAuth client (type “Web application”) with this redirect address: <span className="inline-block mt-1"><CopyChip text={google.redirect_uri ?? "http://localhost:8000/api/google/callback"} /></span>
                 </span>
               )}
               {s.oauth && <span>2. Paste its client ID and secret:</span>}
@@ -469,7 +483,7 @@ function IntegrationsSettingsPage() {
     <React.Fragment>
       <PageHeader
         title="Integrations"
-        sub="Connect a service by pasting its API key, or sign in with Google for Sheets. Keys are saved on the server and never shown again."
+        sub="Connect a service by pasting its API key, or sign in with Google once for Gmail, Calendar and Sheets. Keys are saved on the server and never shown again."
         actions={
           <div className="flex gap-2">
             <button type="button" className="btn" onClick={refresh}><RefreshIcon size={14} className={clsx((backend.loading || custom.loading) && "animate-spin")} />Refresh</button>

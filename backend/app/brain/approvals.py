@@ -1,7 +1,8 @@
 """Actions the Brain proposes. Nothing runs until a person approves it in the Approval Center.
 
 Each kind has a strict parameter model, so the Brain can only propose actions this file knows how to do.
-Sending a reply also needs OUTBOUND_SEND_ENABLED=true, as everywhere else in the system.
+Sending a reply or email, or inviting people to a calendar event, also needs OUTBOUND_SEND_ENABLED=true, as
+everywhere else in the system.
 """
 
 from __future__ import annotations
@@ -11,13 +12,11 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, ValidationError
 
 from app.brain.store import record_activity
-from app.connectors import ConnectorError, google, instantly
-from app.local_data import new_id, now_iso, read_json, write_json
+from app.connectors import ConnectorError, google, instantly, slack
+from app.local_data import new_id, now_iso
+from app.shared_store import APPROVALS
 
-APPROVALS_FILE = "approvals.json"
-MAX_APPROVALS = 300
-
-Status = Literal["pending", "done", "failed", "rejected"]
+Status = Literal["pending", "running", "done", "failed", "rejected"]
 
 
 class CampaignParams(BaseModel):
@@ -41,11 +40,42 @@ class SheetRowParams(BaseModel):
     values: list[str | int | float | bool | None] = Field(min_length=1, max_length=50)
 
 
+EMAIL = r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$"
+
+
+class GmailSendParams(BaseModel):
+    to: str = Field(min_length=3, max_length=200, pattern=EMAIL)
+    subject: str = Field(min_length=1, max_length=300)
+    body: str = Field(min_length=1, max_length=5000)
+    thread_id: str | None = Field(
+        None, max_length=100, description="Gmail thread, to reply in the same thread"
+    )
+    in_reply_to: str | None = Field(
+        None, max_length=300, description="Message-ID header of the email answered"
+    )
+
+
+class CalendarEventParams(BaseModel):
+    summary: str = Field(min_length=1, max_length=200)
+    start: str = Field(min_length=10, max_length=40, description="ISO date-time with offset")
+    end: str = Field(min_length=10, max_length=40)
+    attendees: list[str] = Field(default_factory=list, max_length=20)
+    description: str | None = Field(None, max_length=3000)
+
+
+class SlackPostParams(BaseModel):
+    channel: str = Field(min_length=1, max_length=100, description="Channel id, e.g. C0123")
+    text: str = Field(min_length=1, max_length=3000)
+
+
 KINDS: dict[str, tuple[type[BaseModel], str]] = {
     "instantly_pause_campaign": (CampaignParams, "Pause an Instantly campaign"),
     "instantly_activate_campaign": (CampaignParams, "Start or resume an Instantly campaign"),
     "instantly_reply": (ReplyParams, "Send a reply to a lead's email through Instantly"),
     "sheets_append_row": (SheetRowParams, "Add a row to a Google Sheet"),
+    "gmail_send": (GmailSendParams, "Send an email from the connected Gmail"),
+    "calendar_create_event": (CalendarEventParams, "Add an event to the connected Google Calendar"),
+    "slack_post": (SlackPostParams, "Post a message in a Slack channel"),
 }
 
 
@@ -53,16 +83,14 @@ class ApprovalError(ValueError):
     pass
 
 
-def approvals(status: str | None = None) -> list[dict[str, Any]]:
-    rows = read_json(APPROVALS_FILE, [])
+async def approvals(status: str | None = None) -> list[dict[str, Any]]:
+    rows = await APPROVALS.list()
     return [r for r in rows if r.get("status") == status] if status else rows
 
 
-def _save(rows: list[dict[str, Any]]) -> None:
-    write_json(APPROVALS_FILE, rows[:MAX_APPROVALS])
-
-
-def propose(kind: str, params: dict[str, Any], reason: str, proposed_by: str = "brain") -> dict[str, Any]:
+async def propose(
+    kind: str, params: dict[str, Any], reason: str, proposed_by: str = "brain"
+) -> dict[str, Any]:
     if kind not in KINDS:
         raise ApprovalError(f"Unknown action {kind!r}. Allowed: {', '.join(KINDS)}.")
     model, label = KINDS[kind]
@@ -82,19 +110,18 @@ def propose(kind: str, params: dict[str, Any], reason: str, proposed_by: str = "
         "decided": None,
         "result": None,
     }
-    rows = approvals()
-    rows.insert(0, row)
-    _save(rows)
-    return row
+    return await APPROVALS.put(row)
 
 
-def _find(rows: list[dict[str, Any]], action_id: str) -> dict[str, Any]:
-    for row in rows:
-        if row["id"] == action_id:
-            if row["status"] != "pending":
-                raise ApprovalError(f"This action is already {row['status']}.")
-            return row
-    raise KeyError(action_id)
+async def _claim(action_id: str, to: str) -> dict[str, Any]:
+    """Take a pending action for deciding; only one caller can win."""
+    row = await APPROVALS.claim(action_id, "status", "pending", to)
+    if row is not None:
+        return row
+    current = await APPROVALS.get(action_id)
+    if current is None:
+        raise KeyError(action_id)
+    raise ApprovalError(f"This action is already {current['status']}.")
 
 
 async def _run(kind: str, p: dict[str, Any]) -> Any:
@@ -108,21 +135,30 @@ async def _run(kind: str, p: dict[str, Any]) -> Any:
         )
     if kind == "sheets_append_row":
         return await google.append_row(p["spreadsheet_id"], p["range"], p["values"])
+    if kind == "gmail_send":
+        return await google.gmail_send(p["to"], p["subject"], p["body"], p["thread_id"], p["in_reply_to"])
+    if kind == "calendar_create_event":
+        return await google.calendar_create_event(
+            p["summary"], p["start"], p["end"], p["attendees"], p["description"]
+        )
+    if kind == "slack_post":
+        return await slack.post_message(p["channel"], p["text"])
     raise ApprovalError(f"Unknown action {kind!r}.")
 
 
 async def approve(action_id: str) -> dict[str, Any]:
-    rows = approvals()
-    row = _find(rows, action_id)
+    row = await _claim(action_id, "running")
     started = now_iso()
     try:
         await _run(row["kind"], row["params"])
         row.update(status="done", result="Done.")
     except ConnectorError as exc:
         row.update(status="failed", result=str(exc))
+    except Exception as exc:  # never leave an action stuck as "running"
+        row.update(status="failed", result=f"Unexpected error ({type(exc).__name__}).")
     row["decided"] = now_iso()
-    _save(rows)
-    record_activity(
+    await APPROVALS.put(row)
+    await record_activity(
         row["proposed_by"],
         "action",
         f"{row['label']} (approved)",
@@ -133,9 +169,7 @@ async def approve(action_id: str) -> dict[str, Any]:
     return row
 
 
-def reject(action_id: str) -> dict[str, Any]:
-    rows = approvals()
-    row = _find(rows, action_id)
-    row.update(status="rejected", decided=now_iso(), result="Rejected.")
-    _save(rows)
-    return row
+async def reject(action_id: str) -> dict[str, Any]:
+    row = await _claim(action_id, "rejected")
+    row.update(decided=now_iso(), result="Rejected.")
+    return await APPROVALS.put(row)

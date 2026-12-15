@@ -8,7 +8,7 @@ import { Activity as ActivityIcon, Check as CheckIcon, RefreshCw as RefreshIcon 
 import { Badge, EmptyState, PageHeader, Panel, Section, StatStrip } from "../../components/ui.jsx";
 import { AgentAvatar } from "../../components/agents/AgentAvatar.jsx";
 import { useAgentSetup } from "../../lib/agentSetup.js";
-import { TOOL_LABELS, ago, useBackend } from "../../lib/brain.js";
+import { TOOL_LABELS, ago, useShared } from "../../lib/brain.js";
 
 const KIND_LABEL = { ask: "Answered", action: "Action" };
 
@@ -23,7 +23,7 @@ const asAvatar = (a) => ({
 
 function AgentQueuePage() {
   const { agents } = useAgentSetup();
-  const log = useBackend("/api/activity?limit=200", []);
+  const log = useShared("activity", 300);
   const [filter, setFilter] = React.useState("all");
   const names = Object.fromEntries(agents.map((a) => [a.key, a.name]));
   const live = agents.filter((a) => a.status === "live");
@@ -36,7 +36,7 @@ function AgentQueuePage() {
       title="Agent Activity"
       sub="Each agent's status and what it did. Actions agents propose wait in the Approval Center."
       actions={<>
-        <button type="button" className="btn" onClick={log.reload}><RefreshIcon size={14} />Refresh</button>
+        {!log.cloud && <button type="button" className="btn" onClick={log.reload}><RefreshIcon size={14} />Refresh</button>}
         <Link to="/dashboard/approvals?view=agents" className="btn-primary"><CheckIcon size={14} />Approval Center</Link>
       </>}
     />

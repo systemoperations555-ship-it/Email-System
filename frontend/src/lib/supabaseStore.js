@@ -75,6 +75,11 @@ function collection(name) {
         },
       };
     },
+    /** Delete every document in this collection. */
+    async clear() {
+      const { error } = await client.from(TABLE).delete().eq("collection", name);
+      if (error) fail(error);
+    },
     /* Live updates: initial load, then refresh on any change to this collection. */
     onSnapshot(onNext, onError) {
       let alive = true;

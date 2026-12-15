@@ -6,7 +6,7 @@ import { PageHeader, ProvBadge } from "../../components/ui.jsx";
 import { AskField, BrainOrb, NeedChips, greeting } from "../../components/fx.jsx";
 import { Pg, _D } from "../../lib/core.js";
 import { aiStatusHint, askBrain, useAiStatus } from "../../lib/ai.js";
-import { ACTION_LABELS, TOOL_LABELS, ago, useBackend } from "../../lib/brain.js";
+import { ACTION_LABELS, TOOL_LABELS, ago, useShared } from "../../lib/brain.js";
 import { CONVERSATIONS } from "../outreach/OutreachInboxPage.jsx";
 import { awaitingApproval } from "../home/HomePage.jsx";
 
@@ -127,7 +127,7 @@ function BrainPage() {
 
   const followUpItems = Pg().items;
   const ai = useAiStatus();
-  const recent = useBackend("/api/brain/chats?limit=4", []);
+  const recent = useShared("chats", 4);
   const ask = async (text) => {
     if (!text.trim()) return;
     const followUp = messages.length > 0;

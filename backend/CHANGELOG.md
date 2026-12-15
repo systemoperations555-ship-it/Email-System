@@ -1,5 +1,20 @@
 # Changelog
 
+## Shared live memory, hand-added events, Google (Gmail, Calendar, Sheets) and Slack (2026-12-15)
+
+- Brain memory, chats, agent activity and approvals are team-shared: stored in Supabase `public.app_store`
+  (collections `brain_memory`, `brain_chats`, `agent_activity`, `agent_approvals`) through `app/shared_store.py`
+  when `DATABASE_URL` is Supabase (`SHARED_STORE=auto`), else JSON files in `backend/data/`. The web app reads
+  them live from Supabase, so they show on the website even while the backend is off. Approving claims the row
+  atomically, so an action can't run twice.
+- Event Map: "Add event" adds an event by hand (name, city, date, Luma link checked to be a luma.com / lu.ma page).
+  The map and hand-added events are shared live in Supabase (`event_map`, `event_map_events`).
+- One "Connect with Google" now covers Gmail (read, send), Google Calendar (events) and Sheets. New Brain tools:
+  `gmail_search`, `gmail_read`, `calendar_events`, `slack_channels`, `slack_read`. New approval actions:
+  `gmail_send`, `calendar_create_event`, `slack_post`. Sending email and calendar invitations needs
+  `OUTBOUND_SEND_ENABLED=true`.
+- Slack: paste a bot token (`SLACK_BOT_TOKEN`) on the Integrations page.
+
 ## Ask the Brain with tools, memory and approvals; connect from the Integrations page (2026-12-15)
 
 - The Brain now has tools (`app/brain/tools.py`, an in-process MCP server): every agent's setup, skills and

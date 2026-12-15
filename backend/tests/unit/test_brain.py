@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -70,7 +71,7 @@ def test_options_with_tools_still_block_builtins(tmp_path: Path) -> None:
 def test_ask_uses_memory_and_records_chat_and_activity(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store.remember("Our ICP is seed-stage fintech founders in New York.", source="you")
+    asyncio.run(store.remember("Our ICP is seed-stage fintech founders in New York.", source="you"))
     cap: dict[str, Any] = {}
 
     async def fake(*, prompt: str, options: ClaudeAgentOptions) -> AsyncIterator[Any]:
@@ -142,7 +143,7 @@ async def test_propose_action_only_queues() -> None:
         {"kind": "instantly_pause_campaign", "params": {"campaign_id": "c1"}, "reason": "Bounce rate is 9%."},
     )
     assert "waiting for approval" in out["content"][0]["text"]
-    assert [a["status"] for a in approvals.approvals()] == ["pending"]
+    assert [a["status"] for a in await approvals.approvals()] == ["pending"]
     bad = await _call_tool("propose_action", {"kind": "delete_everything", "params": {}, "reason": "x"})
     assert bad.get("is_error")
 
@@ -158,7 +159,9 @@ def test_approve_runs_the_action_once(client: TestClient, monkeypatch: pytest.Mo
         return {}
 
     monkeypatch.setattr(instantly, "pause_campaign", fake_pause)
-    row = approvals.propose("instantly_pause_campaign", {"campaign_id": "c1"}, "Too many bounces.")
+    row = asyncio.run(
+        approvals.propose("instantly_pause_campaign", {"campaign_id": "c1"}, "Too many bounces.")
+    )
     r = client.post(f"/api/approvals/{row['id']}/approve")
     assert r.status_code == 200 and r.json()["status"] == "done" and calls == ["c1"]
     assert client.post(f"/api/approvals/{row['id']}/approve").status_code == 409
@@ -170,13 +173,13 @@ def test_reply_is_blocked_while_sending_is_off(client: TestClient, monkeypatch: 
     monkeypatch.setenv("OUTBOUND_SEND_ENABLED", "false")
     get_settings.cache_clear()
     params = {"sending_account": "a@b.co", "reply_to_uuid": "e1", "subject": "Re: hi", "body": "Thanks!"}
-    row = approvals.propose("instantly_reply", params, "Lead asked for times.")
+    row = asyncio.run(approvals.propose("instantly_reply", params, "Lead asked for times."))
     out = client.post(f"/api/approvals/{row['id']}/approve").json()
     assert out["status"] == "failed" and "Sending is switched off" in out["result"]
 
 
 def test_reject_and_remote_callers() -> None:
-    row = approvals.propose("instantly_activate_campaign", {"campaign_id": "c2"}, "Ready.")
+    row = asyncio.run(approvals.propose("instantly_activate_campaign", {"campaign_id": "c2"}, "Ready."))
     remote = TestClient(create_app(), client=("203.0.113.9", 4000))
     assert remote.post(f"/api/approvals/{row['id']}/approve").status_code == 403
     assert remote.put("/api/integrations/keys/LUMA_API_KEY", json={"value": "abc"}).status_code == 403
@@ -254,7 +257,9 @@ def test_google_sign_in_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
     assert r.status_code == 302
     url = urlparse(r.headers["location"])
     q = parse_qs(url.query)
-    assert url.netloc == "accounts.google.com" and "spreadsheets" in q["scope"][0]
+    assert url.netloc == "accounts.google.com"
+    for scope in ("spreadsheets", "gmail.readonly", "gmail.send", "calendar.events"):
+        assert scope in q["scope"][0]
     assert q["access_type"] == ["offline"]
 
     async def fake_finish(code: str) -> dict:
@@ -278,3 +283,47 @@ def test_google_never_redirects_elsewhere(monkeypatch: pytest.MonkeyPatch) -> No
 async def test_sheets_need_a_connection() -> None:
     with pytest.raises(ConnectorError, match="not connected"):
         await google.read_range("sheet-id-1234567", "Sheet1!A1:B2")
+
+
+# ---- Gmail, Calendar, Slack -----------------------------------------------------------------------
+
+
+def _connect_google(scopes: str) -> None:
+    from app.local_data import write_json
+
+    write_json(
+        google.TOKEN_FILE, {"refresh_token": "r", "access_token": "a", "expires_at": 9e12, "scopes": scopes}
+    )
+
+
+async def test_an_older_sheets_only_sign_in_asks_to_reconnect_for_gmail() -> None:
+    _connect_google("openid email https://www.googleapis.com/auth/spreadsheets")
+    assert google.granted() == {"gmail": False, "calendar": False, "sheets": True}
+    with pytest.raises(ConnectorError, match="Connect with Google again"):
+        await google.gmail_search("is:unread")
+
+
+async def test_gmail_send_and_invites_are_blocked_while_sending_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OUTBOUND_SEND_ENABLED", "false")
+    get_settings.cache_clear()
+    _connect_google(" ".join(google.SCOPES))
+    with pytest.raises(ConnectorError, match="Sending is switched off"):
+        await google.gmail_send("a@b.co", "Hi", "Hello")
+    with pytest.raises(ConnectorError, match="Sending is switched off"):
+        await google.calendar_create_event("Call", "2027-01-05T10:00:00Z", "2027-01-05T10:30:00Z", ["a@b.co"])
+
+
+async def test_new_actions_are_validated_and_only_queued() -> None:
+    with pytest.raises(approvals.ApprovalError):
+        await approvals.propose("gmail_send", {"to": "not-an-email", "subject": "s", "body": "b"}, "x")
+    row = await approvals.propose("slack_post", {"channel": "C1", "text": "Weekly numbers are in."}, "Asked.")
+    assert row["status"] == "pending"
+
+
+async def test_slack_tools_explain_when_not_connected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    get_settings.cache_clear()
+    out = await _call_tool("slack_channels", {})
+    assert out.get("is_error") and "SLACK_BOT_TOKEN" in out["content"][0]["text"]

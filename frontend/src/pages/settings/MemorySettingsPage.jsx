@@ -1,18 +1,19 @@
 /*
   Memory: what the Brain remembers (facts it was told or saved itself) and its recent chats.
-  Stored by the backend in backend/data/ (git-ignored). The Brain reads these before answering.
+  Shared by the whole team and live: kept in Supabase (see lib/brain.js useShared), so a fact anyone adds shows
+  for everyone at once. The Brain reads these before answering.
 */
 import React from "react";
 import { Link } from "react-router-dom";
 import { Brain as BrainIcon, MessagesSquare as ChatIcon, Plus as PlusIcon, Trash2 as TrashIcon } from "lucide-react";
 import { Badge, ConfirmDialog, EmptyState, PageHeader, Panel } from "../../components/ui.jsx";
-import { TOOL_LABELS, addMemory, ago, clearChats, deleteMemory, useBackend } from "../../lib/brain.js";
+import { TOOL_LABELS, addMemory, ago, clearChats, deleteMemory, useShared } from "../../lib/brain.js";
 
 const SOURCE = { you: { label: "You added", tone: "brand" }, brain: { label: "Brain saved", tone: "good" } };
 
 function MemorySettingsPage() {
-  const memory = useBackend("/api/brain/memory", []);
-  const chats = useBackend("/api/brain/chats?limit=30", []);
+  const memory = useShared("memory");
+  const chats = useShared("chats", 30);
   const [text, setText] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [note, setNote] = React.useState(null);
@@ -43,12 +44,12 @@ function MemorySettingsPage() {
       <PageHeader
         title="Memory"
         sub="What the Brain remembers: facts you tell it or it saves while answering, and your recent chats. It checks these before answering."
-        actions={<Badge tone={offline ? "warn" : "neutral"}>{offline ? "Backend offline" : `${memory.data.length} memories`}</Badge>}
+        actions={<Badge tone={offline ? "warn" : memory.cloud ? "good" : "neutral"}>{offline ? (memory.cloud ? "Can't reach Supabase" : "Backend offline") : `${memory.data.length} memories${memory.cloud ? " · shared live" : ""}`}</Badge>}
       />
 
       {offline && (
         <div className="card p-4 mb-4 text-[13.5px] text-sub">
-          Memory lives on the backend. Start it to see and change what the Brain remembers.
+          {memory.cloud ? `The shared memory in Supabase could not be loaded: ${memory.error}` : "Memory lives on the backend. Start it to see and change what the Brain remembers."}
         </div>
       )}
 
@@ -81,6 +82,7 @@ function MemorySettingsPage() {
                     <p className="text-[14px] text-ink leading-relaxed">{m.text}</p>
                     <div className="mt-1 flex items-center gap-2 text-[12px] text-sub">
                       <Badge tone={SOURCE[m.source]?.tone ?? "neutral"}>{SOURCE[m.source]?.label ?? m.source}</Badge>
+                      {m.by && <span className="truncate max-w-[180px]">{m.by}</span>}
                       <span>{ago(m.created)}</span>
                     </div>
                   </div>

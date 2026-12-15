@@ -1,6 +1,7 @@
 """The Brain's tools, served in-process to the Claude subprocess as the MCP server "brain".
 
-Read tools cover every agent's setup and activity, memory, chats, Instantly, Luma and Google Sheets. The only
+Read tools cover every agent's setup and activity, memory, chats, Instantly, Luma, Gmail, Google Calendar,
+Google Sheets and Slack. The only
 writes are `remember` (its own memory) and `propose_action`, which queues an action for a person to approve;
 nothing here sends or changes anything outside this app by itself.
 """
@@ -14,7 +15,7 @@ from typing import Any
 from claude_agent_sdk import McpSdkServerConfig, SdkMcpTool, create_sdk_mcp_server, tool
 
 from app.brain import approvals, store
-from app.connectors import ConnectorError, google, instantly, luma
+from app.connectors import ConnectorError, google, instantly, luma, slack
 
 SERVER = "brain"
 MAX_RESULT_CHARS = 15000
@@ -80,7 +81,8 @@ def _integrations() -> dict[str, Any]:
         "claude": s.ANTHROPIC_API_KEY is not None,
         "instantly": s.INSTANTLY_API_KEY is not None,
         "luma": s.LUMA_API_KEY is not None,
-        "google_sheets": google.status()["connected"],
+        "google": google.status()["services"],
+        "slack": s.SLACK_BOT_TOKEN is not None,
         "custom": [
             {"name": r["name"], "purpose": r["purpose"], "key_set": _key_is_set(r.get("key_env"))}
             for r in _load()
@@ -138,7 +140,7 @@ def build_tools() -> list[SdkMcpTool[Any]]:
         _schema({"agent": STR, "limit": INT}),
     )
     async def _activity(a: dict[str, Any]) -> Any:
-        return store.activity(a.get("agent"), a.get("limit", 30))
+        return await store.activity(a.get("agent"), a.get("limit", 30))
 
     @add("integration_status", "Which services are connected.", _schema({}))
     async def _integration_status(a: dict[str, Any]) -> Any:
@@ -150,7 +152,7 @@ def build_tools() -> list[SdkMcpTool[Any]]:
         _schema({"query": STR, "limit": INT}),
     )
     async def _search_memory(a: dict[str, Any]) -> Any:
-        return store.search_memory(a.get("query", ""), a.get("limit", 15))
+        return await store.search_memory(a.get("query", ""), a.get("limit", 15))
 
     @add(
         "remember",
@@ -159,14 +161,14 @@ def build_tools() -> list[SdkMcpTool[Any]]:
         _schema({"fact": STR}, ("fact",)),
     )
     async def _remember(a: dict[str, Any]) -> Any:
-        row = store.remember(a["fact"], source="brain")
+        row = await store.remember(a["fact"], source="brain")
         return {"saved": row["text"], "id": row["id"]}
 
     @add("recent_chats", "Earlier questions and your answers, newest first.", _schema({"limit": INT}))
     async def _recent_chats(a: dict[str, Any]) -> Any:
         return [
             {"question": c["question"], "answer": c["answer"][:800], "when": c["created"]}
-            for c in store.chats(a.get("limit", 10))
+            for c in await store.chats(a.get("limit", 10))
         ]
 
     @add(
@@ -243,6 +245,43 @@ def build_tools() -> list[SdkMcpTool[Any]]:
     async def _sheet_read(a: dict[str, Any]) -> Any:
         return await google.read_range(a["spreadsheet_id"], a["range"])
 
+    @add(
+        "gmail_search",
+        "Search the connected Gmail inbox (Gmail search syntax, e.g. 'from:x@y.com newer_than:7d')."
+        " Returns id, thread_id, from, subject, date and a snippet.",
+        _schema({"query": STR, "limit": INT}),
+    )
+    async def _gmail_search(a: dict[str, Any]) -> Any:
+        return await google.gmail_search(a.get("query", ""), a.get("limit", 10))
+
+    @add(
+        "gmail_read",
+        "Read one Gmail message in full: headers, body text, thread_id and message_id_header (for replies).",
+        _schema({"message_id": STR}, ("message_id",)),
+    )
+    async def _gmail_read(a: dict[str, Any]) -> Any:
+        return await google.gmail_read(a["message_id"])
+
+    @add(
+        "calendar_events",
+        "Upcoming events on the connected Google Calendar.",
+        _schema({"days": INT, "limit": INT}),
+    )
+    async def _calendar(a: dict[str, Any]) -> Any:
+        return await google.calendar_events(a.get("days", 14), a.get("limit", 25))
+
+    @add("slack_channels", "Slack channels the bot can see (id, name, whether it is a member).", _schema({}))
+    async def _slack_channels(a: dict[str, Any]) -> Any:
+        return await slack.channels()
+
+    @add(
+        "slack_read",
+        "Recent messages in a Slack channel (by channel id), newest first.",
+        _schema({"channel": STR, "limit": INT}, ("channel",)),
+    )
+    async def _slack_read(a: dict[str, Any]) -> Any:
+        return await slack.history(a["channel"], a.get("limit", 20))
+
     kinds = {k: label for k, (_, label) in approvals.KINDS.items()}
 
     @add(
@@ -250,7 +289,9 @@ def build_tools() -> list[SdkMcpTool[Any]]:
         "Ask a person to approve an action; it does NOT run now. It waits in the Approval Center. Kinds and "
         f"their params: {json.dumps(kinds)}. instantly_pause_campaign / instantly_activate_campaign: "
         "{campaign_id, campaign_name}. instantly_reply: {sending_account, reply_to_uuid, to, subject, body}. "
-        "sheets_append_row: {spreadsheet_id, range, values: [..]}. Give a one-sentence reason.",
+        "sheets_append_row: {spreadsheet_id, range, values: [..]}. gmail_send: {to, subject, body, "
+        "thread_id, in_reply_to}. calendar_create_event: {summary, start, end (ISO with offset), "
+        "attendees: [emails], description}. slack_post: {channel (id), text}. Give a one-sentence reason.",
         _schema(
             {"kind": {"type": "string", "enum": list(kinds)}, "params": {"type": "object"}, "reason": STR},
             ("kind", "params", "reason"),
@@ -258,7 +299,7 @@ def build_tools() -> list[SdkMcpTool[Any]]:
     )
     async def _propose(a: dict[str, Any]) -> Any:
         try:
-            row = approvals.propose(a["kind"], a.get("params") or {}, a.get("reason", ""))
+            row = await approvals.propose(a["kind"], a.get("params") or {}, a.get("reason", ""))
         except approvals.ApprovalError as exc:
             raise ValueError(str(exc)) from exc
         return {"queued": row["id"], "status": "waiting for approval in the Approval Center"}
@@ -269,7 +310,7 @@ def build_tools() -> list[SdkMcpTool[Any]]:
         _schema({"status": STR}),
     )
     async def _list_approvals(a: dict[str, Any]) -> Any:
-        return approvals.approvals(a.get("status"))[:30]
+        return (await approvals.approvals(a.get("status")))[:30]
 
     return [tool(name, desc, schema)(_guard(fn)) for name, desc, schema, fn in specs]
 

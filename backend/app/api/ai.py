@@ -60,7 +60,7 @@ async def _call(role: str, prompt: str, summary: str | None = None) -> AiOut:
     system = with_skills(prompt_for(role) or "", skills_for(role), has_tools=has_tools)
     used: list[str] = []
     started = now_iso()
-    before = {a["id"] for a in approvals.approvals()}
+    before = {a["id"] for a in await approvals.approvals("pending")}
     kwargs: dict[str, Any] = {}
     if role == "brain":
         kwargs = {
@@ -75,7 +75,7 @@ async def _call(role: str, prompt: str, summary: str | None = None) -> AiOut:
             503, "Claude is not configured: add the Claude key on the Integrations page"
         ) from exc
     except ClaudeCallFailed as exc:
-        store.record_activity(
+        await store.record_activity(
             role,
             "ask",
             summary or prompt[:200],
@@ -89,8 +89,8 @@ async def _call(role: str, prompt: str, summary: str | None = None) -> AiOut:
         hint = " Try again in a moment." if exc.retryable else ""
         raise HTTPException(code, f"Claude call failed ({exc.reason}).{hint}") from exc
     names = _short(used)
-    queued = [a for a in approvals.approvals() if a["id"] not in before]
-    store.record_activity(
+    queued = [a for a in await approvals.approvals("pending") if a["id"] not in before]
+    await store.record_activity(
         role, "ask", summary or prompt[:200], tools=names, cost_usd=r.cost_usd, started=started
     )
     return AiOut(text=r.text, model=r.model, cost_usd=r.cost_usd, tools=names, actions=queued)
@@ -101,13 +101,13 @@ def _short(names: list[str]) -> list[str]:
     return [n.removeprefix(prefix) for n in names]
 
 
-def _brain_prompt(body: AskIn) -> str:
+async def _brain_prompt(body: AskIn) -> str:
     """The question, plus what the Brain should not have to look up: relevant memories and the last chats."""
     parts = []
-    mems = store.search_memory(body.question, limit=8)
+    mems = await store.search_memory(body.question, limit=8)
     if mems:
         parts.append("Things you remember that may matter:\n" + "\n".join(f"- {m['text']}" for m in mems))
-    recent = store.chats(3) if body.follow_up else []
+    recent = await store.chats(3) if body.follow_up else []
     if recent:
         lines = [f"Q: {c['question']}\nA: {c['answer'][:600]}" for c in reversed(recent)]
         parts.append("The last messages in this chat (oldest first):\n" + "\n\n".join(lines))
@@ -119,6 +119,6 @@ def _brain_prompt(body: AskIn) -> str:
 
 @router.post("/ask")
 async def ask(body: AskIn) -> AiOut:
-    out = await _call("brain", _brain_prompt(body), summary=body.question)
-    store.save_chat(body.question, out.text, out.tools, out.cost_usd)
+    out = await _call("brain", await _brain_prompt(body), summary=body.question)
+    await store.save_chat(body.question, out.text, out.tools, out.cost_usd)
     return out

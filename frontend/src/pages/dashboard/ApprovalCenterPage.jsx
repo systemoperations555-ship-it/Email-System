@@ -12,13 +12,13 @@ import { ArrowRight as ArrowRightIcon, Bot as BotIcon, Check as CheckIcon, Circl
 import { AgentAvatar } from "../../components/agents/AgentAvatar.jsx";
 import { Badge, EmptyState, PageHeader, Panel, ScoreBadge, Segmented, StatStrip } from "../../components/ui.jsx";
 import { Jx, fn, yr } from "../../lib/core.js";
-import { ACTION_LABELS, ago, approveAction, rejectAction, useBackend } from "../../lib/brain.js";
+import { ACTION_LABELS, ago, approveAction, rejectAction, useShared } from "../../lib/brain.js";
 import { CONVERSATIONS } from "../outreach/OutreachInboxPage.jsx";
 import { awaitingApproval } from "../home/HomePage.jsx";
 
 const BRAIN_AVATAR = { id: "brain", name: "Ask the Brain", pod: "Assistants" };
-const ACTION_TONE = { pending: "warn", done: "good", failed: "bad", rejected: "neutral" };
-const ACTION_STATE = { pending: "Needs approval", done: "Done", failed: "Failed", rejected: "Rejected" };
+const ACTION_TONE = { pending: "warn", running: "brand", done: "good", failed: "bad", rejected: "neutral" };
+const ACTION_STATE = { pending: "Needs approval", running: "Running", done: "Done", failed: "Failed", rejected: "Rejected" };
 const SENTIMENT_TONE = { Positive: "good", Negative: "bad", Neutral: "neutral" };
 
 /** Section heading with an icon tile so the queues are told apart at a glance. */
@@ -114,6 +114,9 @@ function actionDetails(a) {
   const p = a.params ?? {};
   if (a.kind === "instantly_reply") return [["To", p.to || p.reply_to_uuid], ["From", p.sending_account], ["Subject", p.subject], ["Message", p.body]];
   if (a.kind === "sheets_append_row") return [["Sheet", p.spreadsheet_id], ["Tab", p.range], ["Row", (p.values ?? []).join(" | ")]];
+  if (a.kind === "gmail_send") return [["To", p.to], ["Subject", p.subject], ["Message", p.body], ["Thread", p.thread_id]];
+  if (a.kind === "calendar_create_event") return [["Event", p.summary], ["Starts", p.start], ["Ends", p.end], ["Invites", (p.attendees ?? []).join(", ")], ["Notes", p.description]];
+  if (a.kind === "slack_post") return [["Channel", p.channel], ["Message", p.text]];
   return [["Campaign", p.campaign_name ? `${p.campaign_name} (${p.campaign_id})` : p.campaign_id]];
 }
 
@@ -121,11 +124,11 @@ function AgentActions({ actions }) {
   const [busy, setBusy] = React.useState(null);
   const [error, setError] = React.useState(null);
   if (actions.state === "offline") {
-    return <Panel><EmptyState icon={BotIcon} title="Backend offline">Start the backend to see and approve agent actions.</EmptyState></Panel>;
+    return <Panel><EmptyState icon={BotIcon} title={actions.cloud ? "Can't load agent actions" : "Backend offline"}>{actions.cloud ? actions.error : "Start the backend to see and approve agent actions."}</EmptyState></Panel>;
   }
   const items = actions.data.slice(0, 40);
   if (!items.length) {
-    return <Panel><EmptyState icon={BotIcon} title="No agent actions">When the Brain suggests pausing a campaign, replying to a lead or adding a sheet row, it waits here for you.</EmptyState></Panel>;
+    return <Panel><EmptyState icon={BotIcon} title="No agent actions">When the Brain suggests pausing a campaign, replying to a lead, sending an email, adding a calendar event or sheet row, or posting in Slack, it waits here for you.</EmptyState></Panel>;
   }
   const decide = async (id, approve) => {
     setBusy(id);
@@ -187,7 +190,7 @@ function ApprovalCenterPage() {
 
   const replyDrafts = CONVERSATIONS.filter(awaitingApproval);
   const repliesWaiting = replyDrafts.filter((c) => !decided[c.id]).length;
-  const actions = useBackend("/api/approvals", []);
+  const actions = useShared("approvals");
   const agentWaiting = actions.data.filter((a) => a.status === "pending").length;
   const negative = replyDrafts.filter((c) => c.sentiment === "Negative" && !decided[c.id]).length;
 

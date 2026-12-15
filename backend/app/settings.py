@@ -7,7 +7,7 @@ import re
 from datetime import time
 from enum import StrEnum
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -54,11 +54,16 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: SecretStr | None = None
     INSTANTLY_API_KEY: SecretStr | None = None
     LUMA_API_KEY: SecretStr | None = None
+    # Slack app bot token (xoxb-...), pasted on the Integrations page.
+    SLACK_BOT_TOKEN: SecretStr | None = None
     DATABASE_URL: str = "postgresql+asyncpg://ff:ff@localhost:5432/ff_agents"
+    # Where team-shared Brain memory, chats, activity and approvals live. auto: Supabase when DATABASE_URL
+    # points at Supabase, else JSON files in backend/data/.
+    SHARED_STORE: Literal["auto", "supabase", "local"] = "auto"
     WEBHOOK_SHARED_SECRET: SecretStr | None = None
     GOOGLE_OAUTH_CLIENT_ID: str | None = None
     GOOGLE_OAUTH_CLIENT_SECRET: SecretStr | None = None
-    # Where Google sends you back after "Connect Google Sheets". Add this exact address to the OAuth client's
+    # Where Google sends you back after "Connect with Google" (Gmail, Calendar, Sheets). Add this exact address to the OAuth client's
     # "Authorized redirect URIs" in Google Cloud.
     GOOGLE_OAUTH_REDIRECT_URI: str = "http://localhost:8000/api/google/callback"
     SESSION_SECRET: SecretStr | None = None

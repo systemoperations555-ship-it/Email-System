@@ -376,12 +376,18 @@ DEFINITIONS: tuple[AgentDefinition, ...] = (
             ToolSpec("luma_guests", "read", "Registrations for an event."),
             ToolSpec("sheets_info", "read", "A Google Sheet's tabs."),
             ToolSpec("sheets_read", "read", "Cells from a Google Sheet."),
+            ToolSpec("gmail_search", "read", "Search the connected Gmail inbox."),
+            ToolSpec("gmail_read", "read", "Read one Gmail message."),
+            ToolSpec("calendar_events", "read", "Upcoming Google Calendar events."),
+            ToolSpec("slack_channels", "read", "Slack channels."),
+            ToolSpec("slack_read", "read", "Recent messages in a Slack channel."),
             ToolSpec(
                 "propose_action",
                 "human",
-                "Pause or start a campaign, reply to a lead, or add a sheet row.",
-                "Runs nothing: queued in the Approval Center until a person approves it. Replies also need "
-                "OUTBOUND_SEND_ENABLED=true.",
+                "Pause or start a campaign, reply to a lead, send a Gmail, add a calendar event, add a sheet "
+                "row, or post in Slack.",
+                "Runs nothing: queued in the Approval Center until a person approves it. Replies, emails and "
+                "calendar invitations also need OUTBOUND_SEND_ENABLED=true.",
             ),
             ToolSpec("list_approvals", "read", "Actions waiting for approval and their outcomes."),
         ),

@@ -6,6 +6,8 @@ import pytest
 
 # Tests never read a developer's real .env and never send anything.
 os.environ.setdefault("OUTBOUND_SEND_ENABLED", "false")
+# Shared Brain memory, chats and approvals stay in a temp folder, never in the real Supabase.
+os.environ["SHARED_STORE"] = "local"
 
 
 @pytest.fixture(autouse=True)
