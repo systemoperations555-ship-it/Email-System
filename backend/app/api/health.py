@@ -32,14 +32,23 @@ def _database_kind(url: str) -> str:
         return "supabase direct (db.<project>.supabase.co, IPv6 only)"
     if url.startswith(("postgresql", "postgres")):
         return "other postgres"
-    return "not a postgres address"
+    hints = []
+    if url[:1] in "\"'":
+        hints.append("starts with a quote")
+    if "DATABASE_URL" in url:
+        hints.append("contains the name DATABASE_URL")
+    if any(c.isspace() for c in url):
+        hints.append("contains spaces or line breaks")
+    if "supabase" in url and "://" not in url:
+        hints.append("has no postgresql:// at the start")
+    return "not a postgres address" + (f" ({', '.join(hints)})" if hints else "")
 
 
 @router.get("/health/db")
 async def db() -> dict[str, object]:
     """Can the backend reach its database and read the team list? Never shows the address or the emails."""
     s = get_settings()
-    out: dict[str, object] = {"database": _database_kind(s.DATABASE_URL.strip())}
+    out: dict[str, object] = {"database": _database_kind(s.DATABASE_URL)}
     try:
         out["team_list_rows"] = await _sql("fetchval", "select count(*) from public.app_members")
         out["reachable"] = True

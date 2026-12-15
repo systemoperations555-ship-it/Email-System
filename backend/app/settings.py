@@ -148,6 +148,19 @@ class Settings(BaseSettings):
         mode="before",
     )(_split_csv)
 
+    @field_validator("DATABASE_URL", mode="before")
+    @classmethod
+    def _clean_database_url(cls, value: object) -> object:
+        """Forgive what gets copied along with the address: spaces, quotes, the `DATABASE_URL=` prefix."""
+        if not isinstance(value, str):
+            return value
+        v = value.strip()
+        if v.upper().startswith("DATABASE_URL="):
+            v = v.split("=", 1)[1].strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+            v = v[1:-1].strip()
+        return v
+
     @field_validator("SEND_WINDOW_LOCAL")
     @classmethod
     def _check_window(cls, value: str) -> str:
