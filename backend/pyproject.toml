@@ -5,7 +5,7 @@ description = "F&F Outbound Agent System: orchestrator + 4 specialist agents for
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "claude-agent-sdk",
+    "anthropic",
     "fastapi",
     "uvicorn[standard]",
     "authlib",

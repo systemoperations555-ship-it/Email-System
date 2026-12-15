@@ -1,26 +1,19 @@
-"""Claude SDK integration, with `query` replaced by a fake. No network, no real Claude call."""
+"""Claude API integration, with the Messages API request (`claude._create`) replaced by a fake. No network."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from dataclasses import replace
-from pathlib import Path
+import asyncio
+from types import SimpleNamespace
 from typing import Any
 
-import anyio
+import anthropic
+import httpx
 import pytest
-from claude_agent_sdk import (
-    AssistantMessage,
-    ClaudeAgentOptions,
-    CLIConnectionError,
-    ResultError,
-    ResultMessage,
-    TextBlock,
-)
 from fastapi.testclient import TestClient
 
+from agents.registry import AgentSpec
 from app.ai import claude as claude_mod
-from app.ai.claude import ClaudeCallFailed, ClaudeNotConfigured, build_options, deny_all_tools, run_claude
+from app.ai.claude import ClaudeCallFailed, ClaudeNotConfigured, Tool, run_claude
 from app.settings import Settings, get_settings
 
 
@@ -28,146 +21,187 @@ def settings(**kw: Any) -> Settings:
     return Settings(_env_file=None, **kw)  # type: ignore[call-arg]
 
 
-def result(text: str | None = "Thanks Priya, glad it fits.", **kw: Any) -> ResultMessage:
-    base: dict[str, Any] = dict(
-        subtype="success",
-        duration_ms=1,
-        duration_api_ms=1,
-        is_error=False,
-        num_turns=1,
-        session_id="s",
-        result=text,
-        total_cost_usd=0.012,
+def reply(
+    text: str | None = "Thanks Priya, glad it fits.",
+    *,
+    calls: tuple[tuple[str, dict[str, Any]], ...] = (),
+    stop: str | None = None,
+    model: str = "claude-opus-5-5",
+    tokens: tuple[int, int, int, int] = (1000, 200, 0, 0),
+) -> SimpleNamespace:
+    content: list[Any] = [SimpleNamespace(type="text", text=text)] if text else []
+    content += [SimpleNamespace(type="tool_use", id=f"t{i}", name=n, input=a) for i, (n, a) in enumerate(calls)]
+    i, o, cr, cw = tokens
+    return SimpleNamespace(
+        content=content,
+        stop_reason=stop or ("tool_use" if calls else "end_turn"),
+        model=model,
+        usage=SimpleNamespace(
+            input_tokens=i, output_tokens=o, cache_read_input_tokens=cr, cache_creation_input_tokens=cw
+        ),
     )
-    base.update(kw)
-    return ResultMessage(**base)
 
 
-def fake_query(*messages: Any, captured: dict[str, Any] | None = None) -> Any:
-    async def _q(*, prompt: str, options: ClaudeAgentOptions) -> AsyncIterator[Any]:
+def fake_create(*replies: Any, captured: list[dict[str, Any]] | None = None) -> Any:
+    it = iter(replies)
+
+    async def _create(client: Any, **params: Any) -> Any:
         if captured is not None:
-            captured.update(prompt=prompt, options=options)
-        for m in messages:
-            if isinstance(m, Exception):
-                raise m
-            yield m
+            captured.append({**params, "messages": list(params["messages"])})
+        r = next(it)
+        if isinstance(r, BaseException):
+            raise r
+        return r
 
-    return _q
-
-
-def test_options_lock_claude_down(tmp_path: Path) -> None:
-    o = build_options(
-        "brain", "sys", settings(ANTHROPIC_API_KEY="k", DEFAULT_MODEL="claude-test"), run_dir=tmp_path
-    )
-    assert o.tools == [] and o.allowed_tools == []
-    assert {"Bash", "Read", "Write", "WebFetch", "Agent"} <= set(o.disallowed_tools)
-    assert o.permission_mode == "dontAsk"
-    assert o.setting_sources == [] and o.skills == []
-    assert o.strict_mcp_config is True
-    assert o.verbatim_prompts is True  # lead text never expands @paths or /commands
-    assert o.model == "claude-test"  # model comes from config, not code
-    assert o.max_budget_usd is not None and o.max_budget_usd <= 0.5
-    assert o.mcp_servers == {}  # no tools unless the caller passes its own
-    assert o.cwd == str(tmp_path / "cwd")
-    assert o.env["CLAUDE_CONFIG_DIR"] == str(tmp_path / "config")
-    assert o.env["ANTHROPIC_API_KEY"] == "k"
-    assert o.env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"
-    matcher = o.hooks["PreToolUse"][0]  # type: ignore[index]
-    assert matcher.on_failure == "block" and matcher.timeout == 10
+    return _create
 
 
-def test_server_secrets_not_passed_to_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("INSTANTLY_API_KEY", "instantly-secret")
-    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@h/d")
-    monkeypatch.setenv("SESSION_SECRET", "s")
-    o = build_options("brain", "sys", settings(ANTHROPIC_API_KEY="k"), run_dir=tmp_path)
-    assert o.env["INSTANTLY_API_KEY"] == "" and o.env["DATABASE_URL"] == "" and o.env["SESSION_SECRET"] == ""
-    assert o.env["ANTHROPIC_API_KEY"] == "k"
+def echo_tool(seen: list[dict[str, Any]]) -> Tool:
+    async def handler(args: dict[str, Any]) -> dict[str, Any]:
+        seen.append(args)
+        return {"content": [{"type": "text", "text": f"echo {args.get('x')}"}]}
+
+    return Tool("echo", "Echo x.", {"type": "object", "properties": {"x": {"type": "string"}}}, handler)
 
 
-async def test_hook_denies_every_tool() -> None:
-    out: Any = await deny_all_tools({"tool_name": "Bash"}, "t1", None)  # type: ignore[arg-type]
-    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+KEY = {"ANTHROPIC_API_KEY": "k"}
 
 
-def test_missing_key_raises(tmp_path: Path) -> None:
+async def test_missing_key_raises() -> None:
     with pytest.raises(ClaudeNotConfigured):
-        build_options("brain", "sys", settings(), run_dir=tmp_path)
+        await run_claude("brain", "sys", "q", settings())
 
 
-def test_unknown_role_rejected(tmp_path: Path) -> None:
+async def test_unknown_role_rejected() -> None:
     with pytest.raises(KeyError):
-        build_options("sender", "sys", settings(ANTHROPIC_API_KEY="k"), run_dir=tmp_path)
+        await run_claude("sender", "sys", "q", settings(**KEY))
 
 
-async def test_temp_dir_removed_after_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    cap: dict[str, Any] = {}
-    monkeypatch.setattr(claude_mod, "query", fake_query(result(), captured=cap))
-    await run_claude("brain", "sys", "q", settings(ANTHROPIC_API_KEY="k"))
-    run_dir = Path(cap["options"].cwd).parent
-    assert not run_dir.exists()
+async def test_answer_text_model_and_list_price_cost(monkeypatch: pytest.MonkeyPatch) -> None:
+    cap: list[dict[str, Any]] = []
+    monkeypatch.setattr(claude_mod, "_create", fake_create(reply("NYC leads."), captured=cap))
+    r = await run_claude("brain", "sys", "q", settings(**KEY))
+    assert r.text == "NYC leads." and r.model == "claude-opus-5-5" and r.num_turns == 1
+    # Opus 5.5: $4 / $20 per million tokens.
+    assert r.cost_usd == pytest.approx((1000 * 4 + 200 * 20) / 1e6)
+    assert r.usage["claude-opus-5-5"]["input"] == 1000
+    p = cap[0]
+    assert p["system"] == "sys" and p["messages"] == [{"role": "user", "content": "q"}]
+    assert p["cache_control"] == {"type": "ephemeral"} and "tools" not in p
 
 
-async def test_result_error_keeps_cost(monkeypatch: pytest.MonkeyPatch) -> None:
-    err = ResultError("failed", data={"subtype": "error_max_turns", "terminal_reason": "max_turns"})
-    failed = result(subtype="error_max_turns", is_error=True, total_cost_usd=0.07)
-    monkeypatch.setattr(claude_mod, "query", fake_query(failed, err))
-    with pytest.raises(ClaudeCallFailed) as exc:
-        await run_claude("brain", "sys", "q", settings(ANTHROPIC_API_KEY="k"))
-    assert exc.value.cost_usd == 0.07
-    assert exc.value.retryable is False
-    assert exc.value.reason.startswith("result_error")
+async def test_tool_loop_runs_the_tool_and_sends_the_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    cap: list[dict[str, Any]] = []
+    first = reply("Let me check.", calls=(("echo", {"x": "hi"}),))
+    monkeypatch.setattr(claude_mod, "_create", fake_create(first, reply("Done."), captured=cap))
+    seen: list[dict[str, Any]] = []
+    used: list[str] = []
+    r = await run_claude("brain", "sys", "q", settings(**KEY), tools=[echo_tool(seen)], tool_log=used)
+    assert r.text == "Done." and r.num_turns == 2 and seen == [{"x": "hi"}] and used == ["echo"]
+    assert cap[0]["tools"][0]["name"] == "echo" and "input_schema" in cap[0]["tools"][0]
+    result = cap[1]["messages"][-1]
+    assert result["role"] == "user"
+    assert result["content"] == [{"type": "tool_result", "tool_use_id": "t0", "content": "echo hi"}]
+    assert r.usage["claude-opus-5-5"]["input"] == 2000  # both turns counted
 
 
-async def test_success_with_api_error_is_failure_and_retryable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(claude_mod, "query", fake_query(result(is_error=True, api_error_status=529)))
-    with pytest.raises(ClaudeCallFailed) as exc:
-        await run_claude("brain", "sys", "q", settings(ANTHROPIC_API_KEY="k"))
-    assert exc.value.retryable is True
+async def test_unknown_or_broken_tool_is_an_error_result_not_a_crash(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def broken(args: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("boom")
+
+    cap: list[dict[str, Any]] = []
+    first = reply(None, calls=(("nope", {}), ("broken", {})))
+    monkeypatch.setattr(claude_mod, "_create", fake_create(first, reply("ok"), captured=cap))
+    tools = [Tool("broken", "x", {"type": "object", "properties": {}}, broken)]
+    assert (await run_claude("brain", "sys", "q", settings(**KEY), tools=tools)).text == "ok"
+    results = cap[1]["messages"][-1]["content"]
+    assert all(r["is_error"] for r in results)
+    assert "not one of your tools" in results[0]["content"] and "RuntimeError" in results[1]["content"]
 
 
-async def test_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def slow(*, prompt: str, options: ClaudeAgentOptions) -> AsyncIterator[Any]:
-        await anyio.sleep(5)
-        yield result()
-
-    real = claude_mod.spec_for
-    monkeypatch.setattr(claude_mod, "spec_for", lambda role, s: replace(real(role, s), wall_clock_s=0.05))
-    monkeypatch.setattr(claude_mod, "query", slow)
-    with pytest.raises(ClaudeCallFailed) as exc:
-        await run_claude("brain", "sys", "q", settings(ANTHROPIC_API_KEY="k"))
-    assert exc.value.reason == "deadline" and exc.value.retryable
+async def test_turn_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    loop = [reply(None, calls=(("echo", {}),)) for _ in range(50)]
+    monkeypatch.setattr(claude_mod, "_create", fake_create(*loop))
+    with pytest.raises(ClaudeCallFailed) as e:
+        await run_claude("brain", "sys", "q", settings(**KEY), tools=[echo_tool([])])
+    assert e.value.reason == "max_turns" and e.value.cost_usd
 
 
-async def test_run_returns_result_text(monkeypatch: pytest.MonkeyPatch) -> None:
-    cap: dict[str, Any] = {}
-    monkeypatch.setattr(claude_mod, "query", fake_query(result(), captured=cap))
-    r = await run_claude("brain", "sys", "hello", settings(ANTHROPIC_API_KEY="k"))
-    assert r.text == "Thanks Priya, glad it fits."
-    assert r.cost_usd == 0.012
-    assert cap["prompt"] == "hello"
-
-
-async def test_falls_back_to_assistant_text(monkeypatch: pytest.MonkeyPatch) -> None:
-    msg = AssistantMessage(content=[TextBlock(text="Hi there")], model="m")
-    monkeypatch.setattr(claude_mod, "query", fake_query(msg, result(text=None)))
-    r = await run_claude("brain", "sys", "q", settings(ANTHROPIC_API_KEY="k"))
-    assert r.text == "Hi there"
+async def test_budget_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(claude_mod, "_create", fake_create(reply("x", tokens=(10_000_000, 0, 0, 0))))
+    with pytest.raises(ClaudeCallFailed) as e:
+        await run_claude("brain", "sys", "q", settings(**KEY))
+    assert e.value.reason == "budget" and e.value.usage["claude-opus-5-5"]["input"] == 10_000_000
 
 
 @pytest.mark.parametrize(
-    "messages",
-    [
-        (result(subtype="error_max_budget_usd", is_error=True),),
-        (result(text="  "),),
-        (),
-        (CLIConnectionError("cli gone"),),
-    ],
+    ("r", "reason"),
+    [(reply("no", stop="refusal"), "refused"), (reply(None), "empty_answer"), (reply("  "), "empty_answer")],
 )
-async def test_failures_raise(monkeypatch: pytest.MonkeyPatch, messages: tuple[Any, ...]) -> None:
-    monkeypatch.setattr(claude_mod, "query", fake_query(*messages))
-    with pytest.raises(ClaudeCallFailed):
-        await run_claude("brain", "sys", "q", settings(ANTHROPIC_API_KEY="k"))
+async def test_unusable_answers_fail(monkeypatch: pytest.MonkeyPatch, r: Any, reason: str) -> None:
+    monkeypatch.setattr(claude_mod, "_create", fake_create(r))
+    with pytest.raises(ClaudeCallFailed) as e:
+        await run_claude("brain", "sys", "q", settings(**KEY))
+    assert e.value.reason == reason
+
+
+def _status_error(code: int) -> anthropic.APIStatusError:
+    resp = httpx.Response(code, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
+    cls = anthropic.AuthenticationError if code == 401 else anthropic.APIStatusError
+    return cls("err", response=resp, body=None)
+
+
+async def test_api_errors_keep_the_cost_of_earlier_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+    first = reply(None, calls=(("echo", {}),))
+    monkeypatch.setattr(claude_mod, "_create", fake_create(first, _status_error(529)))
+    with pytest.raises(ClaudeCallFailed) as e:
+        await run_claude("brain", "sys", "q", settings(**KEY), tools=[echo_tool([])])
+    assert e.value.reason == "api_error:529" and e.value.retryable and e.value.cost_usd
+
+
+async def test_a_refused_key_is_not_retryable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(claude_mod, "_create", fake_create(_status_error(401)))
+    with pytest.raises(ClaudeCallFailed) as e:
+        await run_claude("brain", "sys", "q", settings(**KEY))
+    assert e.value.reason == "key_refused" and not e.value.retryable
+
+
+async def test_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def slow(client: Any, **params: Any) -> Any:
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(claude_mod, "_create", slow)
+    monkeypatch.setattr(claude_mod, "spec_for", lambda role, s: AgentSpec(role, "claude-opus-5-5", 3, 1.0, 0.05))
+    with pytest.raises(ClaudeCallFailed) as e:
+        await run_claude("brain", "sys", "q", settings(**KEY))
+    assert e.value.reason == "deadline" and e.value.retryable
+
+
+async def test_fallback_is_requested_only_where_supported() -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def plain(**p: Any) -> str:
+        calls.append(("plain", p))
+        return "r"
+
+    async def beta(**p: Any) -> str:
+        calls.append(("beta", p))
+        return "r"
+
+    client = SimpleNamespace(
+        messages=SimpleNamespace(create=plain), beta=SimpleNamespace(messages=SimpleNamespace(create=beta))
+    )
+    await claude_mod._create(client, model="claude-opus-5-5")
+    await claude_mod._create(client, model="claude-haiku-5-5")
+    assert calls[0][0] == "beta" and calls[0][1]["fallbacks"] == "default"
+    assert calls[1] == ("plain", {"model": "claude-haiku-5-5"})
+
+
+def test_unknown_model_has_no_price() -> None:
+    assert claude_mod.price("some-new-model", {"input": 1, "output": 1, "cache_read": 0, "cache_write": 0}) is None
+
+
+# ---------------------------------------------------------------- endpoints
 
 
 def _client(monkeypatch: pytest.MonkeyPatch, **env: str) -> TestClient:
@@ -187,30 +221,31 @@ def test_status_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_reply_drafter_is_gone(monkeypatch: pytest.MonkeyPatch) -> None:
-    r = _client(monkeypatch, ANTHROPIC_API_KEY="k").post("/api/ai/draft-reply", json={"inbound_text": "Hi"})
+    r = _client(monkeypatch, **KEY).post("/api/ai/draft-reply", json={"inbound_text": "Hi"})
     assert r.status_code in (404, 405)
 
 
-def test_ask_runs_with_the_brain_skills(monkeypatch: pytest.MonkeyPatch) -> None:
-    cap: dict[str, Any] = {}
-    monkeypatch.setattr(claude_mod, "query", fake_query(result("Answer."), captured=cap))
-    r = _client(monkeypatch, ANTHROPIC_API_KEY="k").post("/api/ai/ask", json={"question": "Best campaign?"})
-    assert r.status_code == 200 and "Best campaign?" in cap["prompt"]
-    system = cap["options"].system_prompt
+def test_ask_runs_with_the_brain_skills_and_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    cap: list[dict[str, Any]] = []
+    monkeypatch.setattr(claude_mod, "_create", fake_create(reply("Answer."), captured=cap))
+    r = _client(monkeypatch, **KEY).post("/api/ai/ask", json={"question": "Best campaign?"})
+    assert r.status_code == 200 and "Best campaign?" in cap[0]["messages"][0]["content"]
+    system = cap[0]["system"]
     assert '<skill name="campaign-kpis">' in system
     assert '<skill name="triage-rules">' not in system  # only its own skills
+    names = {t["name"] for t in cap[0]["tools"]}
+    assert {"search_memory", "propose_action", "instantly_campaigns"} <= names
 
 
 def test_ask_endpoint_and_validation(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(claude_mod, "query", fake_query(result("NYC leads.")))
-    c = _client(monkeypatch, ANTHROPIC_API_KEY="k")
+    monkeypatch.setattr(claude_mod, "_create", fake_create(reply("NYC leads.")))
+    c = _client(monkeypatch, **KEY)
     assert c.post("/api/ai/ask", json={"question": "Best campaign?"}).json()["text"] == "NYC leads."
     assert c.post("/api/ai/ask", json={"question": ""}).status_code == 422
 
 
-def test_bad_gateway_on_sdk_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        claude_mod, "query", fake_query(result(subtype="error_during_execution", is_error=True))
-    )
-    c = _client(monkeypatch, ANTHROPIC_API_KEY="k")
-    assert c.post("/api/ai/ask", json={"question": "x"}).status_code == 502
+def test_bad_gateway_on_api_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(claude_mod, "_create", fake_create(_status_error(500)))
+    c = _client(monkeypatch, **KEY)
+    r = c.post("/api/ai/ask", json={"question": "x"})
+    assert r.status_code == 502 and "Try again" in r.json()["detail"]

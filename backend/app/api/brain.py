@@ -10,8 +10,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
+from app.auth import require_approver
 from app.brain import approvals, store
-from app.local_data import require_local
 
 router = APIRouter(prefix="/api", tags=["brain"])
 
@@ -75,11 +75,11 @@ async def _decide(action_id: str, approve: bool) -> dict[str, Any]:
         raise HTTPException(409, str(exc)) from exc
 
 
-@router.post("/approvals/{action_id}/approve", dependencies=[Depends(require_local)])
+@router.post("/approvals/{action_id}/approve", dependencies=[Depends(require_approver)])
 async def approve(action_id: str) -> dict[str, Any]:
     return await _decide(action_id, True)
 
 
-@router.post("/approvals/{action_id}/reject", dependencies=[Depends(require_local)])
+@router.post("/approvals/{action_id}/reject", dependencies=[Depends(require_approver)])
 async def reject(action_id: str) -> dict[str, Any]:
     return await _decide(action_id, False)

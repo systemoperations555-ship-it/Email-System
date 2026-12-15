@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage, TextBlock, ToolUseBlock
 from fastapi.testclient import TestClient
 
 from app.ai import claude as claude_mod
-from app.ai.claude import allow_only, build_options
 from app.api import integrations
+from app import auth
 from app.api.main import create_app
 from app.brain import approvals, store
 from app.brain import tools as brain_tools
@@ -39,30 +38,37 @@ async def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     return await t.handler(args)
 
 
-# ---- Claude lockdown with tools ----------------------------------------------------------------------
+# ---- The Brain's tools ---------------------------------------------------------------------------------
 
 
-async def test_hook_allows_only_the_brain_tools() -> None:
-    hook = allow_only(frozenset({"mcp__brain__search_memory"}))
-    ok: Any = await hook({"tool_name": "mcp__brain__search_memory"}, "t", None)  # type: ignore[arg-type]
-    no: Any = await hook({"tool_name": "Bash"}, "t", None)  # type: ignore[arg-type]
-    assert ok["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert no["hookSpecificOutput"]["permissionDecision"] == "deny"
-
-
-def test_options_with_tools_still_block_builtins(tmp_path: Path) -> None:
-    names = [*brain_tools.tool_names(), "Bash"]
-    o = build_options(
-        "brain",
-        "sys",
-        _settings(ANTHROPIC_API_KEY="k"),
-        run_dir=tmp_path,
-        mcp_servers={"brain": brain_tools.server()},
-        allowed_tools=names,
+def _reply(text: str | None, calls: tuple[str, ...] = (), tokens: tuple[int, ...] = (100, 10, 0, 0)) -> Any:
+    content: list[Any] = [SimpleNamespace(type="text", text=text)] if text else []
+    content += [SimpleNamespace(type="tool_use", id=f"t{i}", name=n, input={}) for i, n in enumerate(calls)]
+    i, o, cr, cw = tokens
+    usage = SimpleNamespace(
+        input_tokens=i, output_tokens=o, cache_read_input_tokens=cr, cache_creation_input_tokens=cw
     )
-    assert o.tools == [] and "Bash" in o.disallowed_tools
-    assert "Bash" not in o.allowed_tools and all(n.startswith("mcp__brain__") for n in o.allowed_tools)
-    assert set(o.mcp_servers) == {"brain"}  # type: ignore[arg-type]
+    stop = "tool_use" if calls else "end_turn"
+    return SimpleNamespace(content=content, stop_reason=stop, model="claude-opus-5-5", usage=usage)
+
+
+def _fake_claude(monkeypatch: pytest.MonkeyPatch, *replies: Any, cap: dict[str, Any] | None = None) -> None:
+    queue = list(replies)
+
+    async def fake(client: Any, **params: Any) -> Any:
+        if cap is not None:
+            cap["prompt"] = params["messages"][0]["content"]
+            cap["tools"] = [t["name"] for t in params.get("tools", [])]
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    monkeypatch.setattr(claude_mod, "_create", fake)
+
+
+def test_tools_have_unique_names_and_object_schemas() -> None:
+    tools = brain_tools.build_tools()
+    names = [t.name for t in tools]
+    assert len(names) == len(set(names)) and "propose_action" in names
+    assert all(t.schema["type"] == "object" and t.description for t in tools)
 
 
 # ---- Ask: memory in, chat and activity out --------------------------------------------------------------
@@ -73,25 +79,9 @@ def test_ask_uses_memory_and_records_chat_and_activity(
 ) -> None:
     asyncio.run(store.remember("Our ICP is seed-stage fintech founders in New York.", source="you"))
     cap: dict[str, Any] = {}
-
-    async def fake(*, prompt: str, options: ClaudeAgentOptions) -> AsyncIterator[Any]:
-        cap.update(prompt=prompt, options=options)
-        yield AssistantMessage(
-            content=[ToolUseBlock(id="1", name="mcp__brain__search_memory", input={}), TextBlock(text="x")],
-            model="m",
-        )
-        yield ResultMessage(
-            subtype="success",
-            duration_ms=1,
-            duration_api_ms=1,
-            is_error=False,
-            num_turns=2,
-            session_id="s",
-            result="Fintech founders in New York.",
-            total_cost_usd=0.02,
-        )
-
-    monkeypatch.setattr(claude_mod, "query", fake)
+    _fake_claude(
+        monkeypatch, _reply("x", ("search_memory",)), _reply("Fintech founders in New York."), cap=cap
+    )
     r = client.post("/api/ai/ask", json={"question": "Who is our ICP fintech?"})
     assert r.status_code == 200, r.text
     body = r.json()
@@ -181,10 +171,63 @@ def test_reply_is_blocked_while_sending_is_off(client: TestClient, monkeypatch: 
 def test_reject_and_remote_callers() -> None:
     row = asyncio.run(approvals.propose("instantly_activate_campaign", {"campaign_id": "c2"}, "Ready."))
     remote = TestClient(create_app(), client=("203.0.113.9", 4000))
-    assert remote.post(f"/api/approvals/{row['id']}/approve").status_code == 403
-    assert remote.put("/api/integrations/keys/LUMA_API_KEY", json={"value": "abc"}).status_code == 403
+    assert remote.post(f"/api/approvals/{row['id']}/approve").status_code == 401
+    assert remote.put("/api/integrations/keys/LUMA_API_KEY", json={"value": "abc"}).status_code == 401
+    assert remote.get("/api/brain/memory").status_code == 401
+    assert remote.get("/health/live").status_code == 200
     local = TestClient(create_app())
     assert local.post(f"/api/approvals/{row['id']}/reject").json()["status"] == "rejected"
+
+
+# ---- Signed-in team members --------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def team(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    """A remote client; tokens 'admin', 'approver', 'member' and 'stranger' belong to those people."""
+    monkeypatch.setenv("ADMIN_EMAILS", "boss@example.com")
+    monkeypatch.setenv("APPROVER_EMAILS", "ok@example.com")
+    monkeypatch.setenv("VIEWER_EMAILS", "member@example.com")
+    get_settings.cache_clear()
+    emails = {
+        "admin": "boss@example.com",
+        "approver": "ok@example.com",
+        "member": "member@example.com",
+        "stranger": "x@example.com",
+    }
+
+    async def verify(token: str, apikey: str | None) -> tuple[str, bool]:
+        if token not in emails:
+            raise auth.HTTPException(401, "Your sign-in has expired. Sign in again.")
+        email = emails[token]
+        return email, email in auth._team(get_settings())
+
+    monkeypatch.setattr(auth, "_verify", verify)
+    return TestClient(create_app(), client=("203.0.113.9", 4000))
+
+
+def _as(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_roles_decide_who_may_do_what(team: TestClient) -> None:
+    assert team.get("/api/brain/memory", headers=_as("member")).status_code == 200
+    assert team.get("/api/brain/memory", headers=_as("stranger")).status_code == 403
+    assert team.get("/api/brain/memory", headers=_as("forged")).status_code == 401
+    row = asyncio.run(approvals.propose("instantly_activate_campaign", {"campaign_id": "c3"}, "Ready."))
+    assert team.post(f"/api/approvals/{row['id']}/reject", headers=_as("member")).status_code == 403
+    assert team.post(f"/api/approvals/{row['id']}/reject", headers=_as("approver")).status_code == 200
+    put = team.put("/api/agents/brain/behavior", json={"text": "Be brief."}, headers=_as("approver"))
+    assert put.status_code == 403
+    assert team.delete("/api/integrations/keys/LUMA_API_KEY", headers=_as("member")).status_code == 403
+
+
+def test_supabase_url_comes_from_the_database_url() -> None:
+    pooler = "postgresql://postgres.abcdefghijklmnopqrst:pw@aws-0-x.pooler.supabase.com:5432/postgres"
+    assert auth.supabase_url(_settings(DATABASE_URL=pooler)) == "https://abcdefghijklmnopqrst.supabase.co"
+    direct = "postgresql://postgres:pw@db.abcdefghijklmnopqrst.supabase.co:5432/postgres"
+    assert auth.supabase_url(_settings(DATABASE_URL=direct)) == "https://abcdefghijklmnopqrst.supabase.co"
+    assert auth.supabase_url(_settings(DATABASE_URL="postgresql://u:p@localhost/db")) is None
 
 
 # ---- Pasted keys -------------------------------------------------------------------------------------------
@@ -262,8 +305,8 @@ def test_google_sign_in_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
         assert scope in q["scope"][0]
     assert q["access_type"] == ["offline"]
 
-    async def fake_finish(code: str) -> dict:
-        assert code == "abc"
+    async def fake_finish(code: str, redirect_uri: str | None = None) -> dict:
+        assert code == "abc" and redirect_uri == get_settings().GOOGLE_OAUTH_REDIRECT_URI
         return {}
 
     monkeypatch.setattr(google, "finish_sign_in", fake_finish)
@@ -277,7 +320,18 @@ def test_google_never_redirects_elsewhere(monkeypatch: pytest.MonkeyPatch) -> No
     c = _google_client(monkeypatch)
     r = c.get("/api/google/connect", params={"return_to": "https://evil.example/steal"})
     state = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
-    assert google.take_state(state) == "/"
+    assert google.take_state(state) == ("/", get_settings().GOOGLE_OAUTH_REDIRECT_URI)
+    assert google.take_state(state + "x") is None  # a forged state
+
+
+def test_google_callback_on_the_website_uses_the_website_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ADMIN_APP_ORIGINS", "https://team.example.app")
+    c = _google_client(monkeypatch)
+    r = c.post("/api/google/connect", json={"return_to": "https://team.example.app/#/settings/integrations"})
+    q = parse_qs(urlparse(r.json()["url"]).query)
+    assert q["redirect_uri"] == ["https://team.example.app/api/google/callback"]
+    back, callback = google.take_state(q["state"][0]) or ("", "")
+    assert back.startswith("https://team.example.app/") and callback == q["redirect_uri"][0]
 
 
 async def test_sheets_need_a_connection() -> None:
@@ -335,33 +389,11 @@ async def test_slack_tools_explain_when_not_connected(monkeypatch: pytest.Monkey
 def test_each_call_records_tokens_and_dollars_per_model(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def fake(*, prompt: str, options: ClaudeAgentOptions) -> AsyncIterator[Any]:
-        yield ResultMessage(
-            subtype="success",
-            duration_ms=1,
-            duration_api_ms=1,
-            is_error=False,
-            num_turns=1,
-            session_id="s",
-            result="Fine.",
-            total_cost_usd=0.0123,
-            model_usage={
-                "claude-opus-5-5": {
-                    "inputTokens": 1200,
-                    "outputTokens": 300,
-                    "cacheReadInputTokens": 5000,
-                    "cacheCreationInputTokens": 800,
-                    "webSearchRequests": 0,
-                    "costUSD": 0.0123,
-                    "contextWindow": 1000000,
-                    "maxOutputTokens": 128000,
-                }
-            },
-        )
-
-    monkeypatch.setattr(claude_mod, "query", fake)
+    _fake_claude(monkeypatch, _reply("Fine.", tokens=(1200, 300, 5000, 800)))
     assert client.post("/api/ai/ask", json={"question": "How are bounces?"}).status_code == 200
     row = client.get("/api/usage").json()[0]
-    assert row["agent"] == "brain" and row["status"] == "ok" and row["cost_usd"] == 0.0123
+    assert row["agent"] == "brain" and row["status"] == "ok"
+    # Opus 5.5 list prices: $4 in, $20 out, $0.20 cache read, $5 cache write per million tokens.
+    assert row["cost_usd"] == pytest.approx((1200 * 4 + 300 * 20 + 5000 * 0.2 + 800 * 5) / 1e6)
     assert (row["input"], row["output"], row["cache_read"], row["cache_write"]) == (1200, 300, 5000, 800)
     assert row["models"]["claude-opus-5-5"]["output"] == 300

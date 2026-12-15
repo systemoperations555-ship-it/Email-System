@@ -25,11 +25,13 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
+from app.paths import STATE_DIR
+
 AGENTS_DIR = Path(__file__).resolve().parent
 SKILLS_DIR = AGENTS_DIR / "skills"
 _FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.S)
 _NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-UPLOADED_DIR = AGENTS_DIR / "uploaded_skills"
+UPLOADED_DIR = STATE_DIR / "agents" / "uploaded_skills"
 
 # Messages to leads may not contain links, dates or prices (the send hook rejects them), so a skill
 # must not teach the agent to write them.
@@ -112,7 +114,7 @@ def available_skills() -> list[str]:
 
 # ---------------------------------------------------------------- behavior overrides
 
-BEHAVIOR_DIR = AGENTS_DIR / "behavior"
+BEHAVIOR_DIR = STATE_DIR / "agents" / "behavior"
 MAX_BEHAVIOR_CHARS = 30_000
 
 
@@ -180,7 +182,7 @@ def validate_skill_text(text: str) -> Skill:
 
 # ---------------------------------------------------------------- edits
 
-EDITS_DIR = AGENTS_DIR / "skill_edits"
+EDITS_DIR = STATE_DIR / "agents" / "skill_edits"
 
 
 def _edit_path(name: str) -> Path:

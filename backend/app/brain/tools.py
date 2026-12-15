@@ -1,4 +1,4 @@
-"""The Brain's tools, served in-process to the Claude subprocess as the MCP server "brain".
+"""The Brain's tools: Python functions Claude can call during an answer (app/ai/claude.py runs the loop).
 
 Read tools cover every agent's setup and activity, memory, chats, Instantly, Luma, Gmail, Google Calendar,
 Google Sheets and Slack. The only
@@ -12,12 +12,10 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from claude_agent_sdk import McpSdkServerConfig, SdkMcpTool, create_sdk_mcp_server, tool
-
+from app.ai.claude import Tool
 from app.brain import approvals, store
 from app.connectors import ConnectorError, google, instantly, luma, slack
 
-SERVER = "brain"
 MAX_RESULT_CHARS = 15000
 
 
@@ -105,7 +103,7 @@ def _guard(fn: Handler) -> Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
     return run
 
 
-def build_tools() -> list[SdkMcpTool[Any]]:
+def build_tools() -> list[Tool]:
     specs: list[tuple[str, str, dict[str, Any], Handler]] = []
 
     def add(name: str, description: str, schema: dict[str, Any]) -> Callable[[Handler], Handler]:
@@ -312,12 +310,4 @@ def build_tools() -> list[SdkMcpTool[Any]]:
     async def _list_approvals(a: dict[str, Any]) -> Any:
         return (await approvals.approvals(a.get("status")))[:30]
 
-    return [tool(name, desc, schema)(_guard(fn)) for name, desc, schema, fn in specs]
-
-
-def tool_names() -> list[str]:
-    return [f"mcp__{SERVER}__{t.name}" for t in build_tools()]
-
-
-def server() -> McpSdkServerConfig:
-    return create_sdk_mcp_server(SERVER, tools=build_tools())
+    return [Tool(name, desc, schema, _guard(fn)) for name, desc, schema, fn in specs]

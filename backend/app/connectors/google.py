@@ -1,13 +1,19 @@
 """Google sign-in (OAuth 2.0, offline access) for Gmail, Google Calendar and Google Sheets, and small clients.
 
 The OAuth client ID and secret come from settings. After "Connect with Google", the refresh token is kept in
-backend/data/google.json (git-ignored) on the computer running the backend and is never sent to the browser.
+data/google.json under app/paths.py STATE_DIR (git-ignored; copied to Supabase's server-only table when the
+backend uses Supabase, see app/private_store.py) and is never sent to the browser.
+
+The sign-in `state` is signed, not remembered, so the callback may land on a different server instance (Vercel).
+It carries the page to return to and the callback address used, which must be the same when the code is
+exchanged.
 Sending email and calendar invitations also needs OUTBOUND_SEND_ENABLED=true, like every send in the system.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import secrets
 import time
 from datetime import UTC, datetime, timedelta
@@ -16,6 +22,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 import httpx
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from app.connectors import ConnectorError
 from app.local_data import delete_file, now_iso, read_json, write_json
@@ -39,8 +46,18 @@ SCOPES = ("openid", "email", *(sc for group in SERVICE_SCOPES.values() for sc in
 TOKEN_FILE = "google.json"  # noqa: S105 - a file name, not a password
 STATE_TTL_S = 600
 
-# state -> (return_to, expires_at). One backend process, so memory is enough for a ten-minute sign-in.
-_pending: dict[str, tuple[str, float]] = {}
+# Nonces of states already used by this instance, so the same callback link can't be replayed here.
+_used: dict[str, float] = {}
+
+
+def _signer() -> URLSafeTimedSerializer:
+    s = get_settings()
+    if s.SESSION_SECRET is not None:
+        secret = s.SESSION_SECRET.get_secret_value()
+    else:  # derived from server-only secrets, so it is the same on every instance
+        client = s.GOOGLE_OAUTH_CLIENT_SECRET.get_secret_value() if s.GOOGLE_OAUTH_CLIENT_SECRET else ""
+        secret = hashlib.sha256(f"google-state|{s.DATABASE_URL}|{client}".encode()).hexdigest()
+    return URLSafeTimedSerializer(secret, salt="google-oauth-state")
 
 
 def client_configured() -> bool:
@@ -71,18 +88,15 @@ def status() -> dict[str, Any]:
     }
 
 
-def consent_url(return_to: str) -> str:
+def consent_url(return_to: str, redirect_uri: str | None = None) -> str:
     if not client_configured():
         raise ConnectorError("Add the Google OAuth client ID and secret first.")
-    now = time.time()
-    for k in [k for k, (_, exp) in _pending.items() if exp < now]:
-        _pending.pop(k, None)
-    state = secrets.token_urlsafe(24)
-    _pending[state] = (return_to, now + STATE_TTL_S)
     s = get_settings()
+    redirect_uri = redirect_uri or s.GOOGLE_OAUTH_REDIRECT_URI
+    state = _signer().dumps({"n": secrets.token_urlsafe(12), "back": return_to, "cb": redirect_uri})
     query = {
         "client_id": s.GOOGLE_OAUTH_CLIENT_ID,
-        "redirect_uri": s.GOOGLE_OAUTH_REDIRECT_URI,
+        "redirect_uri": redirect_uri,
         "response_type": "code",
         "scope": " ".join(SCOPES),
         "access_type": "offline",
@@ -93,12 +107,21 @@ def consent_url(return_to: str) -> str:
     return f"{AUTH_URL}?{urlencode(query)}"
 
 
-def take_state(state: str) -> str | None:
-    """The page to return to, if `state` is one this process issued and it has not expired."""
-    entry = _pending.pop(state, None)
-    if entry is None or entry[1] < time.time():
+def take_state(state: str) -> tuple[str, str] | None:
+    """(page to return to, callback address) if `state` was signed by this backend, is under ten minutes
+    old and was not used here before."""
+    try:
+        data = _signer().loads(state, max_age=STATE_TTL_S)
+    except BadSignature:
         return None
-    return entry[0]
+    now = time.time()
+    for k in [k for k, exp in _used.items() if exp < now]:
+        _used.pop(k, None)
+    nonce = str(data.get("n", ""))
+    if not nonce or nonce in _used:
+        return None
+    _used[nonce] = now + STATE_TTL_S
+    return str(data.get("back") or "/"), str(data.get("cb") or get_settings().GOOGLE_OAUTH_REDIRECT_URI)
 
 
 async def _post_token(data: dict[str, str]) -> dict[str, Any]:
@@ -119,12 +142,12 @@ async def _post_token(data: dict[str, str]) -> dict[str, Any]:
     return r.json()
 
 
-async def finish_sign_in(code: str) -> dict[str, Any]:
+async def finish_sign_in(code: str, redirect_uri: str | None = None) -> dict[str, Any]:
     tok = await _post_token(
         {
             "code": code,
             "grant_type": "authorization_code",
-            "redirect_uri": get_settings().GOOGLE_OAUTH_REDIRECT_URI,
+            "redirect_uri": redirect_uri or get_settings().GOOGLE_OAUTH_REDIRECT_URI,
         }
     )
     if not tok.get("refresh_token"):

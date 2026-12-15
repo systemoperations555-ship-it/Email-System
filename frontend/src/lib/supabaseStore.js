@@ -105,6 +105,9 @@ function collection(name) {
   };
 }
 
+/** The project's public anon key (also sent to the backend with each request, see lib/apiAuth.js). */
+export const supabaseAnonKey = KEY ?? "";
+
 /** Firestore-style db object, or null when Supabase is not configured. */
 export const supabaseDb = client ? { collection } : null;
 

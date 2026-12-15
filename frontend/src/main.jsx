@@ -1,6 +1,7 @@
 import React from "react";
 import "./index.css";
 import "./styles/system.css";
+import "./lib/apiAuth.js";
 import { ApprovalCenterPage } from "./pages/dashboard/ApprovalCenterPage.jsx";
 import ReactDOM from "react-dom/client";
 import { AuthGate } from "./components/AuthGate.jsx";

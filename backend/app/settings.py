@@ -67,6 +67,10 @@ class Settings(BaseSettings):
     # "Authorized redirect URIs" in Google Cloud.
     GOOGLE_OAUTH_REDIRECT_URI: str = "http://localhost:8000/api/google/callback"
     SESSION_SECRET: SecretStr | None = None
+    # Supabase project for checking the web app's sign-in (app/auth.py). The URL is worked out from a Supabase
+    # DATABASE_URL when unset; the anon key is public and the web app also sends it with each request.
+    SUPABASE_URL: str | None = None
+    SUPABASE_ANON_KEY: str | None = None
 
     # External APIs
     INSTANTLY_BASE_URL: str = "https://api.instantly.ai/api/v2"

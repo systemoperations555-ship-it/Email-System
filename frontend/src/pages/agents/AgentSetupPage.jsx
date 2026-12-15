@@ -168,7 +168,7 @@ function Behavior({ a, online, onChanged }) {
         </span>
       </div>
       <p className="text-xs text-sub mt-3">
-        {online ? <>Saved edits go to <code>backend/agents/behavior/{a.key}.md</code> and replace the default </> : <>The backend is offline, so this is read-only. The default comes from </>}
+        {online ? <>Saved edits are kept by the backend for the whole team and replace the default </> : <>The backend is offline, so this is read-only. The default comes from </>}
         {a.folder ? <code>backend/agents/{a.folder}/prompt.md</code> : <code>backend/app/ai/prompts.py</code>}. Skills are added automatically, so you don't need to paste them here.
       </p>
     </div>

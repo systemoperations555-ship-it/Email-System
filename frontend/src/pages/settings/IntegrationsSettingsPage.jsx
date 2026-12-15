@@ -4,7 +4,8 @@
   and app storage is connected when the Supabase values are in frontend/.env.local.
   "Add integration" registers any third-party service (GET/POST/DELETE /api/integrations/custom),
   starting from a template or from scratch.
-  Connecting: paste a key on a card (PUT /api/integrations/keys/NAME, saved in backend/.env and never shown
+  Connecting: paste a key on a card (PUT /api/integrations/keys/NAME, saved in Supabase's server-only table
+  app_private, or backend/.env without Supabase, and never shown
   again), or sign in with Google once for Gmail, Google Calendar and Google Sheets (the token stays on the backend).
   Claude, Instantly, Luma and Slack aren't Google services, so Google sign-in can't connect them: they use a key.
 */
@@ -223,7 +224,7 @@ function GoogleConnect({ google, configured, offline, onChange }) {
           ))}
         </div>
         <div className="flex flex-wrap gap-2">
-          {missing.length > 0 && <button type="button" className="btn-primary !py-1 !text-xs" disabled={offline} onClick={connectGoogle}><LogInIcon size={13} />Reconnect for {missing.join(", ")}</button>}
+          {missing.length > 0 && <button type="button" className="btn-primary !py-1 !text-xs" disabled={offline} onClick={() => connectGoogle().catch((e) => setError(e.message))}><LogInIcon size={13} />Reconnect for {missing.join(", ")}</button>}
           <button type="button" className="btn !py-1 !text-xs" disabled={busy || offline} onClick={disconnect}>{busy ? "Disconnecting…" : "Disconnect"}</button>
         </div>
         {error && <span className="text-[12px] text-danger" role="alert">{error}</span>}
@@ -232,7 +233,7 @@ function GoogleConnect({ google, configured, offline, onChange }) {
   }
   return (
     <div className="flex flex-col gap-1.5">
-      <button type="button" className="btn-primary !text-[13px] justify-center" disabled={!configured || offline} onClick={connectGoogle}>
+      <button type="button" className="btn-primary !text-[13px] justify-center" disabled={!configured || offline} onClick={() => connectGoogle().catch((e) => setError(e.message))}>
         <LogInIcon size={14} />Connect with Google
       </button>
       <span className="text-[11.5px] text-sub">{configured ? "Opens Google's sign-in. Choose the account whose inbox, calendar and sheets the Brain may use, and tick every permission." : "Save the client ID and secret above first."}</span>
@@ -272,7 +273,7 @@ function ServiceCard({ s, status, keys, google, offline, onChange }) {
               {s.oauth && (
                 <span>
                   1. In Google Cloud, turn on the Gmail, Google Calendar and Google Sheets APIs, add yourself as a test user on the
-                  OAuth consent screen, then create an OAuth client (type “Web application”) with this redirect address: <span className="inline-block mt-1"><CopyChip text={google.redirect_uri ?? "http://localhost:8000/api/google/callback"} /></span>
+                  OAuth consent screen, then create an OAuth client (type “Web application”) with this redirect address: <span className="inline-block mt-1"><CopyChip text={/^(localhost|127\.0\.0\.1)$/.test(window.location.hostname) ? (google.redirect_uri ?? "http://localhost:8000/api/google/callback") : `${window.location.origin}/api/google/callback`} /></span>
                 </span>
               )}
               {s.oauth && <span>2. Paste its client ID and secret:</span>}

@@ -1,18 +1,14 @@
-"""Thin, hardened wrapper around the Claude Agent SDK (`claude_agent_sdk.query`).
+"""Claude calls through the Claude API (Anthropic's `anthropic` Python SDK), with a small tool loop.
 
-Each call starts its own Claude Code CLI subprocess. The SDK's defaults suit a developer laptop, not a
-server, so every call here (see docs/agent-sdk-notes.md):
+Each call sends the system prompt and the question to the Messages API. A caller may pass tools (the Brain's,
+app/brain/tools.py): Claude can then ask for them by name, this module runs the matching Python function and
+sends the result back, until Claude answers in text. There are no other tools: no shell, no files, no web.
 
-- has no built-in tools (`tools=[]` plus a `disallowed_tools` backstop) and a PreToolUse hook that denies
-  any tool call and fails closed (`on_failure="block"`), so Claude can only return text. The one exception:
-  a caller may pass in-process MCP tools (the Brain's, app/brain/tools.py); the hook then allows exactly
-  those names and still denies every other tool;
-- loads no settings, skills, CLAUDE.md files or MCP servers from the machine;
-- sends lead text verbatim (`verbatim_prompts=True`): no `@path` file expansion, no slash commands;
-- runs in a private temp directory (`cwd` and `CLAUDE_CONFIG_DIR`), deleted afterwards, so transcripts
-  and config never land in the server user's home directory;
-- passes no other secrets from the server environment to the subprocess;
-- has a hard wall-clock deadline and keeps the cost and reason of failed runs.
+Every call:
+- has a turn limit, a dollar budget and a wall-clock deadline (agents/registry.py `spec_for`);
+- counts tokens per model and prices them from Anthropic's list prices (PRICES), failed calls included;
+- uses prompt caching, so the long system prompt costs less on every turn after the first;
+- for models that support it, asks the API to retry a refused request on a fallback model.
 
 Nothing here sends email: callers get text back, and any outside action the Brain proposes waits for a person
 to approve it (app/brain/approvals.py).
@@ -20,33 +16,12 @@ to approve it (app/brain/approvals.py).
 
 from __future__ import annotations
 
-import os
-import re
-import shutil
-import tempfile
-from collections import deque
+import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
-import anyio
-from claude_agent_sdk import (
-    AssistantMessage,
-    ClaudeAgentOptions,
-    ClaudeSDKError,
-    CLIConnectionError,
-    CLINotFoundError,
-    HookContext,
-    HookInput,
-    HookJSONOutput,
-    HookMatcher,
-    ProcessError,
-    ResultError,
-    ResultMessage,
-    TextBlock,
-    ToolUseBlock,
-    query,
-)
+import anthropic
 
 from agents.registry import spec_for
 from app.logging import get_logger
@@ -54,28 +29,36 @@ from app.settings import Settings
 
 log = get_logger(__name__)
 
-# Built-in Claude Code tools. `tools=[]` already removes them; this list is a second, independent block.
-BUILTIN_DENY = [
-    "Agent",
-    "Bash",
-    "PowerShell",
-    "Read",
-    "Write",
-    "Edit",
-    "Glob",
-    "Grep",
-    "WebFetch",
-    "WebSearch",
-    "Skill",
-    "NotebookEdit",
-    "TodoWrite",
-    "Monitor",
-]
-
-# The subprocess inherits the server's environment; values set in `env` override it. Blank every secret-
-# looking variable except the one key Claude needs.
-_SECRET_NAME = re.compile(r"KEY|SECRET|TOKEN|PASSWORD|PASSWD|DSN|DATABASE_URL|CREDENTIAL", re.IGNORECASE)
+MAX_TOKENS = 16000
 _RETRYABLE_HTTP = frozenset({429, 500, 502, 503, 529})
+# Models that accept the server-side refusal fallback (beta). Others are called without it.
+_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+_FALLBACK_MODELS = ("claude-fable-5", "claude-opus-5", "claude-sonnet-5-5")
+
+# US dollars per million tokens: input, output, cache read, cache write (5-minute cache).
+# Anthropic's list prices; the Claude Console invoice is the final word.
+PRICES: dict[str, tuple[float, float, float, float]] = {
+    "claude-fable-5-2": (8.0, 40.0, 0.20, 10.0),
+    "claude-fable-5-1": (10.0, 50.0, 1.0, 12.5),
+    "claude-fable-5": (10.0, 50.0, 1.0, 12.5),
+    "claude-opus-5-5": (4.0, 20.0, 0.20, 5.0),
+    "claude-opus-5": (5.0, 25.0, 0.50, 6.25),
+    "claude-opus-4-8": (5.0, 25.0, 0.50, 6.25),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10, 2.5),
+    "claude-sonnet-5": (2.0, 10.0, 0.20, 2.5),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125),
+}
+
+# A tool handler takes Claude's arguments and returns {"content": [{"type": "text", "text": ...}], "is_error"?}.
+ToolHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    description: str
+    schema: dict[str, Any]
+    handler: ToolHandler
 
 
 class ClaudeNotConfigured(RuntimeError):
@@ -83,7 +66,7 @@ class ClaudeNotConfigured(RuntimeError):
 
 
 class ClaudeCallFailed(RuntimeError):
-    """The SDK call failed or ended without a usable answer."""
+    """The API call failed or ended without a usable answer."""
 
     def __init__(
         self,
@@ -106,132 +89,75 @@ class ClaudeResult:
     model: str
     cost_usd: float | None
     num_turns: int
-    # Tokens and dollars per model, as Claude Code reports them: {model: {input, output, cache_read,
-    # cache_write, cost_usd}}. Empty when the SDK reported nothing.
+    # Tokens and dollars per model: {model: {input, output, cache_read, cache_write, cost_usd}}.
     usage: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
-def usage_by_model(result: ResultMessage | None) -> dict[str, dict[str, Any]]:
-    """Per-model tokens and cost from a ResultMessage (model_usage, else the flat usage dict)."""
-    if result is None:
-        return {}
-    out: dict[str, dict[str, Any]] = {}
-    for model, u in (result.model_usage or {}).items():
-        out[str(model)] = {
-            "input": int(u.get("inputTokens", 0) or 0),
-            "output": int(u.get("outputTokens", 0) or 0),
-            "cache_read": int(u.get("cacheReadInputTokens", 0) or 0),
-            "cache_write": int(u.get("cacheCreationInputTokens", 0) or 0),
-            "cost_usd": float(u.get("costUSD", 0) or 0),
-        }
-    if not out and result.usage:
-        u = result.usage
-        out["unknown"] = {
-            "input": int(u.get("input_tokens", 0) or 0),
-            "output": int(u.get("output_tokens", 0) or 0),
-            "cache_read": int(u.get("cache_read_input_tokens", 0) or 0),
-            "cache_write": int(u.get("cache_creation_input_tokens", 0) or 0),
-            "cost_usd": float(result.total_cost_usd or 0),
-        }
-    return out
-
-
-async def deny_all_tools(
-    hook_input: HookInput, tool_use_id: str | None, context: HookContext
-) -> HookJSONOutput:
-    """These assistant roles have no tools. Any tool call, built-in or not, is refused by code."""
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": "This assistant has no tools. Answer in text only.",
-        }
-    }
-
-
-def allow_only(names: frozenset[str]) -> Any:
-    """A PreToolUse hook that lets through only the named in-process tools and denies everything else."""
-
-    async def hook(hook_input: HookInput, tool_use_id: str | None, context: HookContext) -> HookJSONOutput:
-        name = str(hook_input.get("tool_name", ""))
-        if name in names:
-            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}}
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": f"{name} is not one of your tools.",
-            }
-        }
-
-    return hook
-
-
-def scrubbed_env(settings: Settings, config_dir: Path) -> dict[str, str]:
-    if settings.ANTHROPIC_API_KEY is None:
-        raise ClaudeNotConfigured("ANTHROPIC_API_KEY is not set")
-    blanked = {name: "" for name in os.environ if _SECRET_NAME.search(name)}
-    return {
-        **blanked,
-        "ANTHROPIC_API_KEY": settings.ANTHROPIC_API_KEY.get_secret_value(),
-        "CLAUDE_CONFIG_DIR": str(config_dir),
-        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
-        "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
-        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
-        "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS": "1",
-        "CLAUDE_CODE_SKIP_PROMPT_HISTORY": "1",
-    }
-
-
-def build_options(
-    role: str,
-    system_prompt: str,
-    settings: Settings,
-    *,
-    run_dir: Path,
-    stderr_sink: Any = None,
-    mcp_servers: dict[str, Any] | None = None,
-    allowed_tools: list[str] | None = None,
-) -> ClaudeAgentOptions:
-    """No built-in tools, ever. `mcp_servers` + `allowed_tools` add in-process tools (the Brain's); the
-    hook then allows exactly those names and still denies everything else."""
-    if settings.ANTHROPIC_API_KEY is None:
-        raise ClaudeNotConfigured("ANTHROPIC_API_KEY is not set")
-    spec = spec_for(role, settings)
-    config_dir, work_dir = run_dir / "config", run_dir / "cwd"
-    allowed = [t for t in (allowed_tools or []) if t.startswith("mcp__")]
-    gate = allow_only(frozenset(allowed)) if allowed else deny_all_tools
-    return ClaudeAgentOptions(
-        model=spec.model,
-        system_prompt=system_prompt,
-        tools=[],
-        disallowed_tools=list(BUILTIN_DENY),
-        allowed_tools=allowed,
-        mcp_servers=dict(mcp_servers or {}) if allowed else {},
-        permission_mode="dontAsk",
-        hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[gate], timeout=10, on_failure="block")]},
-        max_turns=spec.max_turns,
-        max_budget_usd=spec.max_budget_usd,
-        setting_sources=[],
-        skills=[],
-        strict_mcp_config=True,
-        verbatim_prompts=True,
-        cwd=str(work_dir),
-        stderr=stderr_sink,
-        client_app="fnf-outbound-agents",
-        env=scrubbed_env(settings, config_dir),
-    )
-
-
-def _retryable(result: ResultMessage | None, failure: str | None) -> bool:
-    if failure in {"connection", "deadline"}:
-        return True
-    if result is None:
-        return False
+def price(model: str, u: dict[str, Any]) -> float | None:
+    """Dollar cost of one model's tokens, or None for a model with no known price."""
+    p = PRICES.get(model)
+    if p is None:
+        return None
     return (
-        result.api_error_status in _RETRYABLE_HTTP or getattr(result, "terminal_reason", None) == "api_error"
-    )
+        u["input"] * p[0] + u["output"] * p[1] + u["cache_read"] * p[2] + u["cache_write"] * p[3]
+    ) / 1_000_000
+
+
+class _Meter:
+    """Adds up tokens per model across the turns of one call."""
+
+    def __init__(self) -> None:
+        self.by_model: dict[str, dict[str, Any]] = {}
+
+    def add(self, model: str, usage: Any) -> None:
+        if usage is None:
+            return
+        row = self.by_model.setdefault(
+            model, {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cost_usd": 0.0}
+        )
+        row["input"] += int(getattr(usage, "input_tokens", 0) or 0)
+        row["output"] += int(getattr(usage, "output_tokens", 0) or 0)
+        row["cache_read"] += int(getattr(usage, "cache_read_input_tokens", 0) or 0)
+        row["cache_write"] += int(getattr(usage, "cache_creation_input_tokens", 0) or 0)
+        row["cost_usd"] = round(price(model, row) or 0.0, 6)
+
+    @property
+    def cost(self) -> float | None:
+        if not self.by_model:
+            return None
+        return round(sum(r["cost_usd"] for r in self.by_model.values()), 6)
+
+
+def _client(settings: Settings) -> Any:
+    if settings.ANTHROPIC_API_KEY is None:
+        raise ClaudeNotConfigured("ANTHROPIC_API_KEY is not set")
+    return anthropic.AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY.get_secret_value(), max_retries=2)
+
+
+async def _create(client: Any, **params: Any) -> Any:
+    """One Messages API request. Tests replace this function."""
+    if str(params.get("model", "")).startswith(_FALLBACK_MODELS):
+        return await client.beta.messages.create(betas=[_FALLBACK_BETA], fallbacks="default", **params)
+    return await client.messages.create(**params)
+
+
+def _tool_result(block_id: str, out: dict[str, Any]) -> dict[str, Any]:
+    text = "".join(c.get("text", "") for c in out.get("content", []) if c.get("type") == "text") or "(empty)"
+    row: dict[str, Any] = {"type": "tool_result", "tool_use_id": block_id, "content": text}
+    if out.get("is_error"):
+        row["is_error"] = True
+    return row
+
+
+async def _run_tool(tools: dict[str, Tool], name: str, args: Any) -> dict[str, Any]:
+    tool = tools.get(name)
+    if tool is None:
+        return {"content": [{"type": "text", "text": f"{name} is not one of your tools."}], "is_error": True}
+    try:
+        return await tool.handler(args if isinstance(args, dict) else {})
+    except Exception as exc:  # a broken tool must not end the whole answer
+        log.warning("brain_tool_failed", tool=name, error=type(exc).__name__)
+        return {"content": [{"type": "text", "text": f"The tool failed ({type(exc).__name__})."}], "is_error": True}
 
 
 async def run_claude(
@@ -240,85 +166,79 @@ async def run_claude(
     prompt: str,
     settings: Settings,
     *,
-    mcp_servers: dict[str, Any] | None = None,
-    allowed_tools: list[str] | None = None,
+    tools: list[Tool] | None = None,
     tool_log: list[str] | None = None,
 ) -> ClaudeResult:
-    """`tool_log`, if given, collects the name of every tool call Claude makes, in order."""
-    if settings.ANTHROPIC_API_KEY is None:
-        raise ClaudeNotConfigured("ANTHROPIC_API_KEY is not set")
+    """Ask Claude, letting it call `tools` until it answers. `tool_log` collects every tool name it calls."""
+    client = _client(settings)
     spec = spec_for(role, settings)
-    run_dir = Path(tempfile.mkdtemp(prefix=f"claude-{role}-"))
-    (run_dir / "config").mkdir()
-    (run_dir / "cwd").mkdir()
-    stderr_tail: deque[str] = deque(maxlen=50)
-    options = build_options(
-        role,
-        system_prompt,
-        settings,
-        run_dir=run_dir,
-        stderr_sink=stderr_tail.append,
-        mcp_servers=mcp_servers,
-        allowed_tools=allowed_tools,
-    )
+    by_name = {t.name: t for t in tools or []}
+    tool_defs = [{"name": t.name, "description": t.description, "input_schema": t.schema} for t in tools or []]
+    messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
+    meter = _Meter()
+    model = spec.model
+    turns = 0
 
-    parts: list[str] = []
-    result: ResultMessage | None = None
-    failure: str | None = None
+    def fail(reason: str, retryable: bool = False) -> ClaudeCallFailed:
+        log.warning("claude_call_failed", role=role, reason=reason, retryable=retryable, cost_usd=meter.cost)
+        return ClaudeCallFailed(reason, retryable=retryable, cost_usd=meter.cost, usage=meter.by_model)
+
     try:
-        # anyio, not asyncio.timeout: the SDK's subprocess cleanup is shielded for anyio cancellation only.
-        with anyio.fail_after(spec.wall_clock_s):
-            async for message in query(prompt=prompt, options=options):
-                if isinstance(message, AssistantMessage):
-                    parts.extend(block.text for block in message.content if isinstance(block, TextBlock))
-                    if tool_log is not None:
-                        tool_log.extend(b.name for b in message.content if isinstance(b, ToolUseBlock))
-                elif isinstance(message, ResultMessage):
-                    result = message  # recorded before any ResultError, so cost is never lost
-    except ResultError as exc:
-        failure = f"result_error:{getattr(exc, 'subtype', None)}:{getattr(exc, 'terminal_reason', None)}"
-    except TimeoutError:
-        failure = "deadline"
-    except CLINotFoundError:
-        failure = "cli_not_found"
-    except CLIConnectionError:
-        failure = "connection"
-    except ProcessError as exc:
-        failure = f"crash:exit_{exc.exit_code}"
-    except ClaudeSDKError as exc:
-        failure = f"sdk:{type(exc).__name__}"
-    finally:
-        shutil.rmtree(run_dir, ignore_errors=True)
-
-    cost = result.total_cost_usd if result else None
-    usage = usage_by_model(result)
-    reason = failure
-    if result is not None and reason is None and (result.is_error or result.subtype != "success"):
-        # "success" can still carry is_error=True with an HTTP status (429, 529, ...).
-        reason = f"{result.subtype}:{result.api_error_status}"
-    if result is None and reason is None:
-        reason = "no_result"
-
-    if reason is not None:
-        retryable = _retryable(result, failure)
-        log.warning("claude_call_failed", role=role, reason=reason, retryable=retryable, cost_usd=cost)
-        if stderr_tail:
-            log.debug("claude_call_stderr", role=role, stderr="\n".join(stderr_tail))
-        raise ClaudeCallFailed(reason, retryable=retryable, cost_usd=cost, usage=usage)
-
-    assert result is not None
-    text = (result.result or "".join(parts)).strip()
-    if not text:
-        log.warning("claude_call_failed", role=role, reason="empty_answer", cost_usd=cost)
-        raise ClaudeCallFailed("empty_answer", cost_usd=cost, usage=usage)
-    log.info("claude_call_ok", role=role, cost_usd=cost, turns=result.num_turns)
-    return ClaudeResult(
-        text=text, model=options.model or "", cost_usd=cost, num_turns=result.num_turns, usage=usage
-    )
+        async with asyncio.timeout(spec.wall_clock_s):
+            while True:
+                if turns >= spec.max_turns:
+                    raise fail("max_turns")
+                turns += 1
+                params: dict[str, Any] = {
+                    "model": spec.model,
+                    "max_tokens": MAX_TOKENS,
+                    "system": system_prompt,
+                    "messages": messages,
+                    "cache_control": {"type": "ephemeral"},
+                }
+                if tool_defs:
+                    params["tools"] = tool_defs
+                resp = await _create(client, **params)
+                model = str(getattr(resp, "model", None) or spec.model)
+                meter.add(model, getattr(resp, "usage", None))
+                if (meter.cost or 0) > spec.max_budget_usd:
+                    raise fail("budget")
+                stop = getattr(resp, "stop_reason", None)
+                if stop == "refusal":
+                    raise fail("refused")
+                content = list(getattr(resp, "content", None) or [])
+                calls = [b for b in content if getattr(b, "type", None) == "tool_use"]
+                if stop == "tool_use" and calls:
+                    messages.append({"role": "assistant", "content": content})
+                    results = []
+                    for b in calls:
+                        if tool_log is not None:
+                            tool_log.append(b.name)
+                        results.append(_tool_result(b.id, await _run_tool(by_name, b.name, b.input)))
+                    messages.append({"role": "user", "content": results})
+                    continue
+                if stop == "pause_turn":
+                    messages.append({"role": "assistant", "content": content})
+                    continue
+                text = "".join(getattr(b, "text", "") for b in content if getattr(b, "type", None) == "text")
+                text = text.strip()
+                if not text:
+                    raise fail("empty_answer")
+                log.info("claude_call_ok", role=role, cost_usd=meter.cost, turns=turns)
+                return ClaudeResult(
+                    text=text, model=model, cost_usd=meter.cost, num_turns=turns, usage=meter.by_model
+                )
+    except TimeoutError as exc:
+        raise fail("deadline", retryable=True) from exc
+    except anthropic.AuthenticationError as exc:
+        raise fail("key_refused") from exc
+    except anthropic.APITimeoutError as exc:
+        raise fail("deadline", retryable=True) from exc
+    except anthropic.APIConnectionError as exc:
+        raise fail("connection", retryable=True) from exc
+    except anthropic.APIStatusError as exc:
+        raise fail(f"api_error:{exc.status_code}", retryable=exc.status_code in _RETRYABLE_HTTP) from exc
 
 
 def sdk_version() -> str:
-    import claude_agent_sdk
-
-    version: Any = getattr(claude_agent_sdk, "__version__", "unknown")
-    return str(version)
+    return f"anthropic {anthropic.__version__}"

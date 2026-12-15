@@ -1,20 +1,17 @@
 """Small JSON files under backend/data/ (git-ignored): Brain memory, chats, agent activity, approvals and the
-Google connection. Every write is atomic; a missing or broken file reads as empty."""
+Google connection (under app/paths.py STATE_DIR). Every write is atomic; a missing or broken file reads as empty."""
 
 from __future__ import annotations
 
 import json
 import secrets
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
-from fastapi import HTTPException, Request
-
 from agents.skills import _write_atomic
+from app.paths import STATE_DIR
 
-BACKEND_DIR = Path(__file__).resolve().parents[1]
-DATA_DIR = BACKEND_DIR / "data"
+DATA_DIR = STATE_DIR / "data"
 
 
 def now_iso() -> str:
@@ -49,17 +46,3 @@ def prepend_capped(name: str, row: dict[str, Any], cap: int) -> None:
     rows = read_json(name, [])
     rows.insert(0, row)
     write_json(name, rows[:cap])
-
-
-_LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
-
-
-def require_local(request: Request) -> None:
-    """Endpoints that store keys or carry out actions answer only to this machine.
-
-    The backend has no sign-in yet (see docs/architecture.md), so it must not act on a request that
-    came from anywhere else, even if it is ever started on a public address by mistake.
-    """
-    host = request.client.host if request.client else ""
-    if host not in _LOCAL_HOSTS:
-        raise HTTPException(403, "This action is only allowed from the computer running the backend.")

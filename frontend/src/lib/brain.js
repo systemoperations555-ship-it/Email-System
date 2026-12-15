@@ -102,13 +102,13 @@ export const approveAction = (id) => call(`/api/approvals/${encodeURIComponent(i
 export const rejectAction = (id) => call(`/api/approvals/${encodeURIComponent(id)}/reject`, { method: "POST" });
 export const saveKey = (name, value) => call(`/api/integrations/keys/${encodeURIComponent(name)}`, { method: "PUT", body: { value } });
 export const removeKey = (name) => call(`/api/integrations/keys/${encodeURIComponent(name)}`, { method: "DELETE" });
-/** Approving runs the action on the backend, so it needs the backend running (on the website it is off). */
 export const disconnectGoogle = () => call("/api/google", { method: "DELETE" });
 
-/** Full-page trip to Google's consent screen; Google sends the browser back to this page. */
-export function connectGoogle() {
-  const back = window.location.href;
-  window.location.assign(`${BASE}/api/google/connect?return_to=${encodeURIComponent(back)}`);
+/** Full-page trip to Google's consent screen; Google sends the browser back to this page.
+    The address comes from a signed-in request (a plain link can't carry the sign-in). */
+export async function connectGoogle() {
+  const { url } = await call("/api/google/connect", { method: "POST", body: { return_to: window.location.href } });
+  window.location.assign(url);
 }
 
 /** Friendly names for the Brain's tools, shown under each answer. */

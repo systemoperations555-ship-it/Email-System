@@ -1,0 +1,11 @@
+# Packages the API needs on Vercel (api/index.py). The full development set is in pyproject.toml.
+fastapi==0.165.2
+anthropic==2.21.0
+asyncpg==0.32.0
+httpx==0.29.0
+itsdangerous==2.2.0
+python-dotenv==1.2.4
+python-multipart==0.0.34
+pydantic==2.14.4
+pydantic-settings==2.16.4
+structlog==26.1.0

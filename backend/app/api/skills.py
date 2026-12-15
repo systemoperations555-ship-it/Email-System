@@ -13,10 +13,11 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from agents.skills import SkillError, edit_skill, load_skill, reset_skill_edit
+from app.auth import require_admin
 
 router = APIRouter(prefix="/api/skills", tags=["skills"])
 
@@ -26,7 +27,7 @@ class SkillEditIn(BaseModel):
     body: str = Field(min_length=1, max_length=40_000, description="The instructions, without frontmatter.")
 
 
-@router.put("/{name}")
+@router.put("/{name}", dependencies=[Depends(require_admin)])
 async def put_skill(name: str, body: SkillEditIn) -> dict[str, Any]:
     try:
         skill = edit_skill(name, body.description, body.body)
@@ -36,7 +37,7 @@ async def put_skill(name: str, body: SkillEditIn) -> dict[str, Any]:
     return asdict(skill)
 
 
-@router.delete("/{name}/edit")
+@router.delete("/{name}/edit", dependencies=[Depends(require_admin)])
 async def delete_skill_edit(name: str) -> dict[str, Any]:
     try:
         skill = load_skill(name)  # checks the name and that it is built-in

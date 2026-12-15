@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import os
 import re
-from pathlib import Path
 from typing import Literal
 
 import dotenv
@@ -22,13 +21,14 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field, field_validator
 
 from agents.skills import _write_atomic
-from app.local_data import require_local
+from app import private_store
+from app.auth import require_admin
+from app.paths import BACKEND_DIR, ON_VERCEL, STATE_DIR
 from app.settings import get_settings
 
 router = APIRouter(prefix="/api/integrations", tags=["integrations"])
 
-BACKEND_DIR = Path(__file__).resolve().parents[2]
-CUSTOM_FILE = BACKEND_DIR / "integrations" / "custom.json"
+CUSTOM_FILE = STATE_DIR / "integrations" / "custom.json"
 ENV_FILE = BACKEND_DIR / ".env"
 MAX_CUSTOM = 50
 # Only key-like variable names, so this endpoint can't be used to probe arbitrary environment variables.
@@ -149,7 +149,7 @@ async def list_custom() -> list[CustomOut]:
     return [_out(r) for r in _load()]
 
 
-@router.post("/custom", status_code=201)
+@router.post("/custom", status_code=201, dependencies=[Depends(require_admin)])
 async def add_custom(body: CustomIn) -> CustomOut:
     rows = _load()
     if len(rows) >= MAX_CUSTOM:
@@ -193,9 +193,13 @@ async def key_status() -> dict[str, bool]:
     return {name: _key_is_set(name) for name in sorted(_settable_keys())}
 
 
-@router.put("/keys/{name}", dependencies=[Depends(require_local)])
+@router.put("/keys/{name}", dependencies=[Depends(require_admin)])
 async def set_key(name: str, body: KeyIn) -> dict[str, bool]:
     _check_key_name(name)
+    if private_store.enabled():
+        # Shared through Supabase (server-only table), so the website's backend and this one both see it.
+        await private_store.set_env(name, body.value)
+        return {"configured": True}
     ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
     ENV_FILE.touch(exist_ok=True)
     dotenv.set_key(ENV_FILE, name, body.value, quote_mode="never")
@@ -204,17 +208,19 @@ async def set_key(name: str, body: KeyIn) -> dict[str, bool]:
     return {"configured": True}
 
 
-@router.delete("/keys/{name}", dependencies=[Depends(require_local)])
+@router.delete("/keys/{name}", dependencies=[Depends(require_admin)])
 async def remove_key(name: str) -> dict[str, bool]:
     _check_key_name(name)
-    if ENV_FILE.is_file():
+    if private_store.enabled():
+        await private_store.delete_env(name)
+    if ENV_FILE.is_file() and not ON_VERCEL:
         dotenv.unset_key(ENV_FILE, name, quote_mode="never")
     os.environ.pop(name, None)
     get_settings.cache_clear()
     return {"configured": _key_is_set(name)}
 
 
-@router.delete("/custom/{integration_id}", status_code=204)
+@router.delete("/custom/{integration_id}", status_code=204, dependencies=[Depends(require_admin)])
 async def remove_custom(integration_id: str) -> Response:
     rows = _load()
     kept = [r for r in rows if r["id"] != integration_id]

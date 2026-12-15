@@ -1,5 +1,24 @@
 # Changelog
 
+## Backend on Vercel, with sign-in (2026-12-15)
+
+- Claude now runs through the Claude API (`anthropic` SDK) with a small tool loop in `app/ai/claude.py`,
+  instead of the Claude Agent SDK, which needs a ~380 MB Claude Code program and can't run on Vercel. Same tools,
+  memory, approvals, limits (turns, dollars, deadline) and usage tracking; dollars are worked out from
+  Anthropic's list prices. Prompt caching is on, and refused requests fall back to another model where supported.
+- Sign-in on every `/api` route (`app/auth.py`): the web app sends the Supabase session token; members (team list
+  or *_EMAILS) can use the app, APPROVER/ADMIN_EMAILS can approve actions, ADMIN_EMAILS can change keys, Google,
+  agent instructions, skills and integrations. Without a token only the same computer is trusted, and never on
+  Vercel.
+- Keys pasted on the Integrations page, and the files the backend writes (agent instructions, uploaded and
+  edited skills, custom integrations, the Google sign-in) are kept in Supabase's server-only table
+  `public.app_private` (no browser access) when DATABASE_URL is Supabase, so every server instance shares them
+  (`app/private_store.py`). `scripts/copy_settings_to_supabase.py` copies this computer's `.env` there once.
+- Google sign-in works from the website: a signed `state` instead of one in memory, and the callback address
+  follows the site the person is on (`https://<site>/api/google/callback`).
+- Vercel: `backend/api/index.py`, `backend/vercel.json` (one Python function, up to 300 s) and
+  `backend/requirements.txt`.
+
 ## Usage & cost page: Claude tokens and dollars (2026-12-15)
 
 - Every Claude call records its tokens (input, output, cache read, cache write) and dollars per model, as Claude

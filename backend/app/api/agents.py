@@ -12,11 +12,12 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from agents.registry import BY_KEY, default_prompt, describe, prompt_for
 from agents.skills import SkillError, add_uploaded_skill, remove_uploaded_skill, reset_behavior, save_behavior
+from app.auth import require_admin
 from app.settings import get_settings
 
 router = APIRouter(prefix="/api/agents", tags=["agents"])
@@ -41,7 +42,7 @@ def _agent(key: str) -> Any:
     return BY_KEY[key]
 
 
-@router.post("/{key}/skills", status_code=201)
+@router.post("/{key}/skills", status_code=201, dependencies=[Depends(require_admin)])
 async def upload_skill(key: str, body: SkillUploadIn) -> dict[str, Any]:
     d = _agent(key)
     try:
@@ -51,7 +52,7 @@ async def upload_skill(key: str, body: SkillUploadIn) -> dict[str, Any]:
     return asdict(skill)
 
 
-@router.delete("/{key}/skills/{name}", status_code=204)
+@router.delete("/{key}/skills/{name}", status_code=204, dependencies=[Depends(require_admin)])
 async def delete_skill(key: str, name: str) -> None:
     d = _agent(key)
     if name in d.skills:
@@ -62,7 +63,7 @@ async def delete_skill(key: str, name: str) -> None:
         raise HTTPException(404, str(exc)) from exc
 
 
-@router.put("/{key}/behavior")
+@router.put("/{key}/behavior", dependencies=[Depends(require_admin)])
 async def put_behavior(key: str, body: BehaviorIn) -> dict[str, Any]:
     _agent(key)
     if body.text.strip() == (default_prompt(key) or "").strip():
@@ -76,7 +77,7 @@ async def put_behavior(key: str, body: BehaviorIn) -> dict[str, Any]:
     return {"prompt": prompt, "prompt_edited": prompt != default_prompt(key)}
 
 
-@router.delete("/{key}/behavior")
+@router.delete("/{key}/behavior", dependencies=[Depends(require_admin)])
 async def delete_behavior(key: str) -> dict[str, Any]:
     _agent(key)
     reset_behavior(key)

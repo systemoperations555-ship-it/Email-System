@@ -66,7 +66,7 @@ async def test_brain_call_uses_saved_behavior_and_its_tools(client: TestClient, 
     assert out.text == "ok"
     assert seen["system"].startswith("CUSTOM BRAIN RULES")
     assert skills.NO_TOOLS_NOTE not in seen["system"]
-    assert "mcp__brain__search_memory" in seen["allowed_tools"] and "brain" in seen["mcp_servers"]
+    assert "search_memory" in {t.name for t in seen["tools"]}
     assert '<skill name="campaign-kpis">' in seen["system"]
 
 

@@ -63,11 +63,7 @@ async def _call(role: str, prompt: str, summary: str | None = None) -> AiOut:
     before = {a["id"] for a in await approvals.approvals("pending")}
     kwargs: dict[str, Any] = {}
     if role == "brain":
-        kwargs = {
-            "mcp_servers": {brain_tools.SERVER: brain_tools.server()},
-            "allowed_tools": brain_tools.tool_names(),
-            "tool_log": used,
-        }
+        kwargs = {"tools": brain_tools.build_tools(), "tool_log": used}
     try:
         r = await run_claude(role, system, prompt, get_settings(), **kwargs)
     except ClaudeNotConfigured as exc:
@@ -99,8 +95,7 @@ async def _call(role: str, prompt: str, summary: str | None = None) -> AiOut:
 
 
 def _short(names: list[str]) -> list[str]:
-    prefix = f"mcp__{brain_tools.SERVER}__"
-    return [n.removeprefix(prefix) for n in names]
+    return list(names)
 
 
 async def _brain_prompt(body: AskIn) -> str:
