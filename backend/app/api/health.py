@@ -31,7 +31,9 @@ def _database_kind(url: str) -> str:
     if re.search(r"@db\.[a-z0-9]+\.supabase\.co", url):
         return "supabase direct (db.<project>.supabase.co, IPv6 only)"
     if url.startswith(("postgresql", "postgres")):
-        return "other postgres"
+        host = re.search(r"@([^/:?]+)", url)
+        tail = ".".join(host.group(1).split(".")[-2:]) if host else "no @host part"
+        return f"other postgres (host ends in {tail}, {len(url)} characters)"
     hints = []
     if url[:1] in "\"'":
         hints.append("starts with a quote")
