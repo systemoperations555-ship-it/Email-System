@@ -13,6 +13,7 @@ import { useSearchParams } from "react-router-dom";
 import clsx from "clsx";
 import { Bot as BotIcon, Check as CheckIcon, Copy as CopyIcon, Crown as CrownIcon, FileText as FileTextIcon, LayoutGrid as LayoutGridIcon, ListChecks as ListChecksIcon, LoaderCircle as LoaderIcon, MessageSquareText as BehaviorIcon, Puzzle as PuzzleIcon, RotateCcw as RotateCcwIcon, Trash2 as TrashIcon, Upload as UploadIcon, TriangleAlert as AlertIcon, Save as SaveIcon, ShieldCheck as ShieldIcon, Sparkles as SparklesIcon, Wrench as WrenchIcon } from "lucide-react";
 import { Badge, ConfirmDialog, Drawer, KeyValues, PageHeader } from "../../components/ui.jsx";
+import { BASE } from "../../lib/brain.js";
 import { ACCESS, KIND_LABEL, removeSkill, resetBehavior, saveBehavior, uploadSkill, useAgentSetup } from "../../lib/agentSetup.js";
 const GROUPS = [["head", "Head"], ["specialist", "Specialists"], ["assistant", "Assistants"]];
 const KIND_ICON = { head: CrownIcon, specialist: BotIcon, assistant: SparklesIcon };
@@ -76,9 +77,59 @@ function Block({ icon: Icon, title, hint, children }) {
   );
 }
 
+const REPLY_MODES = [
+  { id: "manual", label: "Manual approval", text: "Every reply the agent writes waits in the Approval Center until a person approves it." },
+  { id: "auto", label: "Auto response", text: "Replies are sent as soon as the agent writes them, without waiting for a person." },
+];
+
+/* Reply Agent only: does a person approve each reply, or does it go out on its own? (PUT needs an admin.) */
+function ReplyMode() {
+  const [state, setState] = React.useState(null);
+  const [error, setError] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const url = `${BASE}/api/agents/reply_agent/settings`;
+  React.useEffect(() => {
+    fetch(url).then((r) => (r.ok ? r.json() : Promise.reject(new Error("Backend offline")))).then(setState, (e) => setError(e.message));
+  }, [url]);
+  const pick = async (mode) => {
+    if (!state || mode === state.reply_mode) return;
+    setBusy(true); setError("");
+    try {
+      const r = await fetch(url, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reply_mode: mode }) });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.detail || `Could not save (${r.status})`);
+      setState(body);
+    } catch (e) { setError(e.message); }
+    setBusy(false);
+  };
+  return (
+    <Block icon={ShieldIcon} title="How replies go out" hint="Applies to the Reply Agent's replies to leads, for the whole team. Only admins can change it.">
+      <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="How replies go out">
+        {REPLY_MODES.map((m) => {
+          const on = state?.reply_mode === m.id;
+          return (
+            <button
+              type="button" role="radio" aria-checked={on} key={m.id} disabled={!state || busy} onClick={() => pick(m.id)}
+              className={clsx("rounded-[11px] border px-3 py-2.5 text-left transition-colors disabled:opacity-60", on ? "border-accent bg-accent/5" : "border-line hover:border-sub")}
+            >
+              <div className="flex items-center gap-1.5 text-sm font-semibold">{on && <CheckIcon size={14} className="text-accent" />}{m.label}</div>
+              <div className="mt-0.5 text-xs leading-relaxed text-sub">{m.text}</div>
+            </button>
+          );
+        })}
+      </div>
+      {state?.reply_mode === "auto" && !state.sending_enabled && (
+        <p className="mt-2 flex items-start gap-1.5 text-xs text-sub"><AlertIcon size={13} className="mt-0.5 shrink-0 text-warning" />Sending is switched off on the server, so replies still wait for approval until it is turned on.</p>
+      )}
+      {error && <p className="mt-2 text-xs text-danger">{error}</p>}
+    </Block>
+  );
+}
+
 function Overview({ a }) {
   return (
     <div>
+      {a.key === "reply_agent" && <ReplyMode />}
       <Block icon={BotIcon} title="Role"><p className="text-sm leading-relaxed">{a.role}</p></Block>
       <Block icon={ListChecksIcon} title="What it does" hint="The jobs this agent is responsible for.">
         <ul className="space-y-1.5">

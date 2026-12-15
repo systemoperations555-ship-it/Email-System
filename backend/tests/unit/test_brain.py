@@ -168,6 +168,43 @@ def test_reply_is_blocked_while_sending_is_off(client: TestClient, monkeypatch: 
     assert out["status"] == "failed" and "Sending is switched off" in out["result"]
 
 
+REPLY = {"sending_account": "a@b.co", "reply_to_uuid": "e1", "subject": "Re: hi", "body": "Thanks!"}
+
+
+def test_reply_agent_mode_manual_or_auto(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[str] = []
+
+    async def fake_reply(account: str, uuid: str, subject: str, body: str) -> dict:
+        sent.append(uuid)
+        return {}
+
+    monkeypatch.setattr(instantly, "reply_to_email", fake_reply)
+    assert client.get("/api/agents/reply_agent/settings").json()["reply_mode"] == "manual"
+    manual = asyncio.run(approvals.propose("instantly_reply", REPLY, "Asked for times.", proposed_by="reply_agent"))
+    assert manual["status"] == "pending" and sent == []
+
+    assert client.put("/api/agents/reply_agent/settings", json={"reply_mode": "nope"}).status_code == 422
+    assert client.put("/api/agents/reply_agent/settings", json={"reply_mode": "auto"}).json()["reply_mode"] == "auto"
+    monkeypatch.setenv("OUTBOUND_SEND_ENABLED", "false")
+    get_settings.cache_clear()
+    held = asyncio.run(approvals.propose("instantly_reply", REPLY, "Asked for times.", proposed_by="reply_agent"))
+    assert held["status"] == "pending" and "switched off" in held["note"] and sent == []
+
+    monkeypatch.setenv("OUTBOUND_SEND_ENABLED", "true")
+    get_settings.cache_clear()
+    auto = asyncio.run(approvals.propose("instantly_reply", REPLY, "Asked for times.", proposed_by="reply_agent"))
+    assert auto["status"] == "done" and auto["decided_by"].startswith("auto response") and sent == ["e1"]
+    # Only the Reply Agent's replies go out on their own: the Brain's proposals still wait for a person.
+    brain = asyncio.run(approvals.propose("instantly_reply", REPLY, "Asked for times."))
+    assert brain["status"] == "pending" and sent == ["e1"]
+
+
+def test_only_admins_change_the_reply_mode(team: TestClient) -> None:
+    assert team.get("/api/agents/reply_agent/settings", headers=_as("member")).status_code == 200
+    assert team.put("/api/agents/reply_agent/settings", json={"reply_mode": "auto"}, headers=_as("member")).status_code == 403
+    assert team.put("/api/agents/reply_agent/settings", json={"reply_mode": "auto"}, headers=_as("admin")).status_code == 200
+
+
 def test_reject_and_remote_callers() -> None:
     row = asyncio.run(approvals.propose("instantly_activate_campaign", {"campaign_id": "c2"}, "Ready."))
     remote = TestClient(create_app(), client=("203.0.113.9", 4000))

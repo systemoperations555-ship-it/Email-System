@@ -1,5 +1,14 @@
 # Changelog
 
+## Reply Agent: manual approval or auto response (2026-12-15)
+
+- Agent Setup -> Reply Agent -> Overview has "How replies go out": Manual approval (default; every reply waits
+  in the Approval Center) or Auto response (the Reply Agent's Instantly replies are approved and sent right
+  away). Stored team-wide in the `agent_settings` collection; GET/PUT `/api/agents/reply_agent/settings`, PUT
+  admins only.
+- Auto response never overrides OUTBOUND_SEND_ENABLED: while sending is off, replies still wait for a person.
+  Only replies proposed by the Reply Agent go out on their own; the Brain's proposals always wait.
+
 ## Claude connector: use a Claude plan with this system (2026-12-15)
 
 - `app/api/mcp.py`: a custom connector for claude.ai and the Claude apps at `/api/mcp` (MCP over streamable

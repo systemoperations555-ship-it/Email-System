@@ -10,14 +10,15 @@ Built-in skills (agents/skills/) and default prompts change only through code re
 from __future__ import annotations
 
 from dataclasses import asdict
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from agents.registry import BY_KEY, default_prompt, describe, prompt_for
 from agents.skills import SkillError, add_uploaded_skill, remove_uploaded_skill, reset_behavior, save_behavior
-from app.auth import require_admin
+from app.auth import User, require_admin
+from app.brain import approvals
 from app.settings import get_settings
 
 router = APIRouter(prefix="/api/agents", tags=["agents"])
@@ -82,3 +83,21 @@ async def delete_behavior(key: str) -> dict[str, Any]:
     _agent(key)
     reset_behavior(key)
     return {"prompt": default_prompt(key), "prompt_edited": False}
+
+
+class ReplyModeIn(BaseModel):
+    reply_mode: str = Field(description="'manual' (a person approves each reply) or 'auto' (sent right away).")
+
+
+@router.get("/reply_agent/settings")
+async def reply_settings() -> dict[str, Any]:
+    return {"reply_mode": await approvals.reply_mode(), "sending_enabled": get_settings().OUTBOUND_SEND_ENABLED}
+
+
+@router.put("/reply_agent/settings")
+async def put_reply_settings(body: ReplyModeIn, user: Annotated[User, Depends(require_admin)]) -> dict[str, Any]:
+    try:
+        await approvals.set_reply_mode(body.reply_mode, user.email)
+    except approvals.ApprovalError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return await reply_settings()

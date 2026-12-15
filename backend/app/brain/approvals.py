@@ -14,7 +14,8 @@ from pydantic import BaseModel, Field, ValidationError
 from app.brain.store import record_activity
 from app.connectors import ConnectorError, google, instantly, slack
 from app.local_data import new_id, now_iso
-from app.shared_store import APPROVALS
+from app.settings import get_settings
+from app.shared_store import AGENT_SETTINGS, APPROVALS
 
 Status = Literal["pending", "running", "done", "failed", "rejected"]
 
@@ -83,6 +84,27 @@ class ApprovalError(ValueError):
     pass
 
 
+# The Reply Agent's replies can go out on their own when an admin picks "Auto response" (Agent Setup).
+REPLY_AGENT = "reply_agent"
+REPLY_KINDS = frozenset({"instantly_reply"})
+REPLY_MODES = ("manual", "auto")
+
+
+async def reply_mode() -> str:
+    """'manual' (a person approves every reply, the default) or 'auto' (sent without waiting)."""
+    row = await AGENT_SETTINGS.get(REPLY_AGENT)
+    mode = (row or {}).get("reply_mode")
+    return mode if mode in REPLY_MODES else "manual"
+
+
+async def set_reply_mode(mode: str, by: str) -> dict[str, Any]:
+    if mode not in REPLY_MODES:
+        raise ApprovalError(f"reply_mode must be one of: {', '.join(REPLY_MODES)}.")
+    row = (await AGENT_SETTINGS.get(REPLY_AGENT)) or {"id": REPLY_AGENT, "created": now_iso()}
+    row.update(reply_mode=mode, changed_by=by, changed=now_iso())
+    return await AGENT_SETTINGS.put(row)
+
+
 async def approvals(status: str | None = None) -> list[dict[str, Any]]:
     rows = await APPROVALS.list()
     return [r for r in rows if r.get("status") == status] if status else rows
@@ -110,7 +132,13 @@ async def propose(
         "decided": None,
         "result": None,
     }
-    return await APPROVALS.put(row)
+    row = await APPROVALS.put(row)
+    if proposed_by == REPLY_AGENT and kind in REPLY_KINDS and await reply_mode() == "auto":
+        if not get_settings().OUTBOUND_SEND_ENABLED:
+            row["note"] = "Auto response is on, but sending is switched off, so this waits for a person."
+            return await APPROVALS.put(row)
+        row = await approve(row["id"], decided_by="auto response (Reply Agent setting)")
+    return row
 
 
 async def _claim(action_id: str, to: str) -> dict[str, Any]:
@@ -146,8 +174,10 @@ async def _run(kind: str, p: dict[str, Any]) -> Any:
     raise ApprovalError(f"Unknown action {kind!r}.")
 
 
-async def approve(action_id: str) -> dict[str, Any]:
+async def approve(action_id: str, decided_by: str | None = None) -> dict[str, Any]:
     row = await _claim(action_id, "running")
+    if decided_by:
+        row["decided_by"] = decided_by
     started = now_iso()
     try:
         await _run(row["kind"], row["params"])
@@ -161,7 +191,7 @@ async def approve(action_id: str) -> dict[str, Any]:
     await record_activity(
         row["proposed_by"],
         "action",
-        f"{row['label']} (approved)",
+        f"{row['label']} ({'auto response' if decided_by else 'approved'})",
         status="ok" if row["status"] == "done" else "failed",
         error=None if row["status"] == "done" else row["result"],
         started=started,
