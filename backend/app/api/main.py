@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import private_store
-from app.api import agents, ai, brain, google, health, integrations, skills
+from app.api import agents, ai, brain, connections, google, health, integrations, skills
 from app.auth import require_member
 from app.logging import get_logger
 from app.settings import get_settings
@@ -34,6 +34,7 @@ def create_app() -> FastAPI:
     app.include_router(integrations.router, dependencies=team)
     app.include_router(skills.router, dependencies=team)
     app.include_router(brain.router, dependencies=team)
+    app.include_router(connections.router, dependencies=team)
     app.include_router(google.router)  # per route: Google's callback arrives without a sign-in header
 
     @app.middleware("http")

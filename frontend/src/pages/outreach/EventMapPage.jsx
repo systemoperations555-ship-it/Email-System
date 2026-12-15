@@ -2,6 +2,8 @@
   Event Map: every email campaign next to the Luma event (and invite link) it invites people to.
   The Reply Agent only puts a link into a reply from a confirmed row here. See src/lib/eventMap.js for the rules.
   Events come from the list, plus any a person adds by hand with "Add event". Shared live with the team.
+  A hand-added event is linked to the Instantly campaign that invites people to it, picked from the live
+  campaign list of the connected Instantly account (GET /api/connections/instantly/campaigns).
 */
 import React from "react";
 import {
@@ -10,10 +12,14 @@ import {
   ExternalLink as ExternalLinkIcon,
   Loader2 as LoaderIcon,
   Plus as PlusIcon,
+  RefreshCw as RefreshIcon,
+  Send as SendIcon,
   ShieldCheck as ShieldIcon,
   Trash2 as TrashIcon,
 } from "lucide-react";
+import { Link } from "react-router-dom";
 import { Badge, Drawer, PageHeader, Panel, StatStrip } from "../../components/ui.jsx";
+import { useBackend } from "../../lib/brain.js";
 import { yr } from "../../lib/core.js";
 import {
   EMAIL_CAMPAIGNS,
@@ -24,6 +30,7 @@ import {
   isConfirmed,
   lumaSlug,
   removeEvent,
+  setEventCampaign,
   useEventMap,
 } from "../../lib/eventMap.js";
 const fmtDate = (d) => new Date(`${d}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
@@ -39,13 +46,72 @@ function rowState(row, event) {
   return { tone: "good", label: `Confirmed · v${row.version}`, note: "The Reply Agent uses this link." };
 }
 
-const EMPTY = { name: "", city: "", date: "", link: "" };
+const EMPTY = { name: "", city: "", date: "", link: "", campaignId: "" };
+const CAMPAIGNS_PATH = "/api/connections/instantly/campaigns";
 
-function AddEventDrawer({ open, onClose, onAdded }) {
+/**
+ * The Instantly campaigns of the connected account, loaded live. `linked` maps a campaign id to the names of
+ * events already linked to it, so the picker can say so.
+ */
+function CampaignPicker({ campaigns, value, onChange, linked = {}, id, compact = false, label }) {
+  const { data, state, error, reload } = campaigns;
+  const list = Array.isArray(data) ? data : [];
+  const notConnected = state === "offline" && /not connected/i.test(error ?? "");
+  // A saved campaign stays shown when the list is loading, unavailable, or no longer has it.
+  const missing = value?.id && !list.some((c) => c.id === value.id) ? value : null;
+  const select = (
+    <select
+      id={id}
+      className={compact ? "input w-full !h-8 !text-[12.5px]" : "input w-full"}
+      aria-label={label}
+      value={value?.id ?? ""}
+      disabled={state === "loading"}
+      onChange={(e) => {
+        const c = list.find((x) => x.id === e.target.value) ?? (missing?.id === e.target.value ? missing : null);
+        onChange(c ? { id: c.id, name: c.name } : null);
+      }}
+    >
+      <option value="">{state === "loading" ? "Loading campaigns…" : state === "offline" ? "Campaigns unavailable" : "No campaign yet"}</option>
+      {missing && <option value={missing.id}>{missing.name}{state === "live" ? " (not found in Instantly)" : ""}</option>}
+      {list.map((c) => {
+        const others = (linked[c.id] ?? []).filter(Boolean);
+        return <option key={c.id} value={c.id}>{c.name} · {c.status}{others.length ? ` · linked to ${others.join(", ")}` : ""}</option>;
+      })}
+    </select>
+  );
+  if (compact) return select;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex gap-1.5">
+        <div className="min-w-0 flex-1">{select}</div>
+        <button type="button" className="btn !px-2.5 shrink-0" onClick={reload} disabled={state === "loading"} aria-label="Reload Instantly campaigns" title="Reload campaigns">
+          <RefreshIcon size={14} className={state === "loading" ? "animate-spin" : undefined} />
+        </button>
+      </div>
+      <span className={state === "offline" ? "text-xs text-amber-600" : "text-xs text-sub"}>
+        {state === "loading" ? "Fetching campaigns from your Instantly account…"
+          : notConnected ? <>Instantly isn't connected. <Link to="/settings/integrations" className="text-accent hover:underline">Connect it on Integrations</Link>, then reload.</>
+            : state === "offline" ? `Couldn't load campaigns: ${error}`
+              : list.length ? `${list.length} campaign${list.length === 1 ? "" : "s"} in Instantly. Pick the one that invites people to this event.`
+                : "No campaigns in Instantly yet. You can link one later."}
+      </span>
+    </div>
+  );
+}
+
+function AddEventDrawer({ open, onClose, onAdded, campaigns, linked }) {
   const [form, setForm] = React.useState(EMPTY);
+  const [campaign, setCampaign] = React.useState(null);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState(null);
-  React.useEffect(() => { if (open) { setForm(EMPTY); setError(null); } }, [open]);
+  const { reload } = campaigns;
+  React.useEffect(() => {
+    if (!open) return;
+    setForm(EMPTY);
+    setCampaign(null);
+    setError(null);
+    reload(); // fresh list each time, so a campaign created a minute ago shows up
+  }, [open, reload]);
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const slug = lumaSlug(form.link);
   const ready = form.name.trim() && form.date && slug;
@@ -55,7 +121,7 @@ function AddEventDrawer({ open, onClose, onAdded }) {
     setBusy(true);
     setError(null);
     try {
-      const ev = await addEvent(form);
+      const ev = await addEvent({ ...form, instantlyCampaign: campaign });
       onAdded(ev);
       onClose();
     } catch (err) {
@@ -103,6 +169,12 @@ function AddEventDrawer({ open, onClose, onAdded }) {
             {form.link && !slug ? "This isn't a Luma event link. It should look like https://luma.com/your-event." : slug ? `Replies will use https://luma.com/${slug}` : "Copy it from the event's page on Luma."}
           </span>
         </label>
+        <div className="flex flex-col gap-1.5 text-[13px]">
+          <label htmlFor="add-event-campaign" className="flex items-center gap-1.5 font-medium text-ink">
+            <SendIcon size={13} className="text-accent" />Instantly campaign
+          </label>
+          <CampaignPicker id="add-event-campaign" campaigns={campaigns} value={campaign} onChange={setCampaign} linked={linked} label="Instantly campaign for this event" />
+        </div>
         {error && <p className="text-[13px] text-red-600" role="alert">{error}</p>}
       </form>
     </Drawer>
@@ -116,6 +188,9 @@ function EventMapPage() {
   const pickable = events.filter((e) => e.slug).sort((a, b) => a.date.localeCompare(b.date));
   const byId = Object.fromEntries(events.map((e) => [e.id, e]));
   const custom = events.filter((e) => e.custom);
+  const campaigns = useBackend(CAMPAIGNS_PATH, []);
+  const linked = {};
+  for (const e of custom) if (e.instantlyCampaign?.id) (linked[e.instantlyCampaign.id] ??= []).push(e.name);
   const act = (p) => Promise.resolve(p).then(() => setNote(null), (e) => setNote(e.message));
 
   const rows = EMAIL_CAMPAIGNS.map((c) => {
@@ -215,7 +290,7 @@ function EventMapPage() {
       <Panel
         className="mt-4"
         title="Events added by hand"
-        sub="Events you added that aren't in the Luma list. Remove one only after no campaign uses it."
+        sub="Events you added that aren't in the Luma list, each with the Instantly campaign that invites people to it. Remove one only after no campaign uses it."
         action={<button type="button" className="btn !py-1 !text-xs" onClick={() => setAdding(true)}><PlusIcon size={13} />Add event</button>}
         flush
       >
@@ -226,8 +301,8 @@ function EventMapPage() {
             {custom.map((e) => {
               const used = Object.values(map).some((r) => r?.eventId === e.id);
               return (
-                <li key={e.id} className="flex items-center gap-3 px-5 py-3 text-[13.5px]">
-                  <div className="min-w-0 flex-1">
+                <li key={e.id} className="flex flex-wrap items-center gap-3 px-5 py-3 text-[13.5px]">
+                  <div className="min-w-[220px] flex-1">
                     <div className="font-medium text-ink">{e.name}</div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-sub">
                       {e.city && <span>{e.city}</span>}
@@ -235,6 +310,16 @@ function EventMapPage() {
                       <a href={eventUrl(e)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-accent">luma.com/{e.slug} <ExternalLinkIcon size={11} /></a>
                       {e.by && <span>added by {e.by}</span>}
                     </div>
+                  </div>
+                  <div className="w-[240px] shrink-0">
+                    <CampaignPicker
+                      compact
+                      campaigns={campaigns}
+                      value={e.instantlyCampaign}
+                      linked={Object.fromEntries(Object.entries(linked).map(([k, names]) => [k, names.filter((n) => n !== e.name)]))}
+                      onChange={(c) => act(setEventCampaign(e.id, c))}
+                      label={`Instantly campaign for ${e.name}`}
+                    />
                   </div>
                   {used && <Badge tone="neutral">In use</Badge>}
                   <button
@@ -263,7 +348,7 @@ function EventMapPage() {
         </ul>
         <p className="mt-3 text-xs text-sub">{shared ? "Shared with the whole team and updated live." : "Saved in this browser (Supabase is not set up)."} The same rules run on the server again before anything is sent.</p>
       </Panel>
-      <AddEventDrawer open={adding} onClose={() => setAdding(false)} onAdded={() => setNote(null)} />
+      <AddEventDrawer open={adding} onClose={() => setAdding(false)} onAdded={() => setNote(null)} campaigns={campaigns} linked={linked} />
     </React.Fragment>
   );
 }

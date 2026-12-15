@@ -26,8 +26,11 @@ async def _request(method: str, path: str, *, params: dict | None = None, json: 
     return r.json() if r.content else {}
 
 
-async def list_campaigns(search: str | None = None, limit: int = 50) -> Any:
-    return await _request("GET", "/campaigns", params={"search": search, "limit": min(limit, 100)})
+async def list_campaigns(
+    search: str | None = None, limit: int = 50, starting_after: str | None = None
+) -> Any:
+    params = {"search": search, "limit": min(limit, 100), "starting_after": starting_after}
+    return await _request("GET", "/campaigns", params=params)
 
 
 async def get_campaign(campaign_id: str) -> Any:

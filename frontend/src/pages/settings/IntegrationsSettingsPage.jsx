@@ -1,21 +1,29 @@
 /*
-  Integrations: every service the system can use, and whether it is set up.
-  Status is real: the backend reports which keys are set (GET /api/integrations, booleans only),
-  and app storage is connected when the Supabase values are in frontend/.env.local.
-  "Add integration" registers any third-party service (GET/POST/DELETE /api/integrations/custom),
-  starting from a template or from scratch.
-  Connecting: paste a key on a card (PUT /api/integrations/keys/NAME, saved in Supabase's server-only table
-  app_private, or backend/.env without Supabase, and never shown
-  again), or sign in with Google once for Gmail, Google Calendar and Google Sheets (the token stays on the backend).
+  Integrations: one place to connect, check and manage every service the platform uses.
+
+  Layout, top to bottom:
+  - Overview: how many services are connected, whether the backend is up, and a chip per service.
+  - Core connections: Google Workspace (one sign-in for Gmail, Calendar and Sheets, with a 3-step setup tracker)
+    and Claude (key, model, and a live "Test connection" that uses no tokens: POST /api/connections/claude/test).
+  - Services (Instantly, Luma, Slack) and Infrastructure (Supabase) as expandable rows.
+  - Third-party integrations the admin adds (GET/POST/DELETE /api/integrations/custom), from a template or scratch.
+
+  Status is real: the backend reports which keys are set (GET /api/integrations, booleans only), and app storage is
+  connected when the Supabase values are in frontend/.env.local. Keys are pasted on the page
+  (PUT /api/integrations/keys/NAME, saved in Supabase's server-only table app_private, or backend/.env without
+  Supabase) and never shown again. Google's token stays on the backend.
   Claude, Instantly, Luma and Slack aren't Google services, so Google sign-in can't connect them: they use a key.
 */
 import React from "react";
 import clsx from "clsx";
 import {
-  Check as CheckIcon, ChevronDown as ChevronDownIcon, CircleCheck as CircleCheckIcon, CircleDashed as CircleDashedIcon,
-  Copy as CopyIcon, KeyRound as KeyIcon, LogIn as LogInIcon, Plus as PlusIcon, RefreshCw as RefreshIcon, Search as SearchIcon, Server as ServerIcon,
-  Trash2 as Trash2Icon, TriangleAlert as AlertIcon,
+  BarChart3 as UsageIcon, CalendarDays as CalendarIcon, Check as CheckIcon, ChevronDown as ChevronDownIcon,
+  CircleCheck as CircleCheckIcon, CircleDashed as CircleDashedIcon, Copy as CopyIcon, ExternalLink as ExternalLinkIcon,
+  KeyRound as KeyIcon, Loader2 as LoaderIcon, LogIn as LogInIcon, Mail as MailIcon, Plus as PlusIcon,
+  RefreshCw as RefreshIcon, Server as ServerIcon, Sheet as SheetIcon, Sparkles as SparklesIcon, Trash2 as Trash2Icon,
+  TriangleAlert as AlertIcon, Zap as ZapIcon,
 } from "lucide-react";
+import { Link } from "react-router-dom";
 import { Badge, ConfirmDialog, Drawer, PageHeader } from "../../components/ui.jsx";
 import { supabaseDb } from "../../lib/supabaseStore.js";
 import { connectGoogle, disconnectGoogle, removeKey, saveKey, useBackend } from "../../lib/brain.js";
@@ -23,16 +31,26 @@ import { connectGoogle, disconnectGoogle, removeKey, saveKey, useBackend } from 
 const BASE = import.meta.env.VITE_API_URL ?? "";
 
 /* Built-in services. `vars` are the environment variable names to set; `where` is the file.
-   `paste`: the backend accepts these keys from the page. `plain`: the value is not a secret (shown as text). */
+   `paste`: the backend accepts these keys from the page. `plain`: the value is not a secret (shown as text).
+   `test`: the backend can check the saved key (POST /api/connections/{key}/test). */
 const SERVICES = [
-  { key: "storage", name: "Supabase", label: "App storage", group: "Core", mono: "Sb", hue: "#3ECF8E", what: "Saves workflows and settings for the whole team.", vars: ["VITE_SUPABASE_URL", "VITE_SUPABASE_ANON_KEY"], where: "frontend/.env.local" },
-  { key: "database", name: "Supabase", label: "Backend database", group: "Core", mono: "DB", hue: "#3ECF8E", what: "Leads, replies, events and agent runs.", vars: ["DATABASE_URL"], where: "backend/.env" },
-  { key: "claude", name: "Claude", label: "AI", group: "Core", mono: "Cl", hue: "#D97757", what: "Runs the agents and answers questions in Ask the Brain.", vars: ["ANTHROPIC_API_KEY"], where: "backend/.env", paste: true, how: "Create a key at console.anthropic.com → API keys. Claude has no Google sign-in for API access." },
-  { key: "google", name: "Google", label: "Gmail · Calendar · Sheets", group: "Core", mono: "G", hue: "#4285F4", what: "One Google sign-in: the Brain reads your inbox, calendar and sheets, and sends or adds things only after you approve.", vars: ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"], plain: ["GOOGLE_OAUTH_CLIENT_ID"], where: "backend/.env", paste: true, oauth: true },
-  { key: "instantly", name: "Instantly", label: "Cold email", group: "Data sources", mono: "In", hue: "#2D6BFF", what: "Campaigns, replies and sending accounts.", vars: ["INSTANTLY_API_KEY"], where: "backend/.env", paste: true, how: "In Instantly: Settings → Integrations → API keys → Create (API v2). Instantly's API takes a key, not Google sign-in." },
-  { key: "luma", name: "Luma", label: "Events", group: "Data sources", mono: "Lu", hue: "#B54CFF", what: "Events and registrations.", vars: ["LUMA_API_KEY"], where: "backend/.env", paste: true, how: "In Luma: Calendar → Settings → Developer → API key (needs Luma Plus)." },
-  { key: "slack", name: "Slack", label: "Team chat", group: "Data sources", mono: "Sl", hue: "#611F69", what: "The Brain reads channels and, once you approve, posts updates.", vars: ["SLACK_BOT_TOKEN"], where: "backend/.env", paste: true, how: "At api.slack.com/apps create an app, add bot scopes channels:read, channels:history, groups:read, groups:history and chat:write, press “Install to Workspace”, then copy the Bot User OAuth Token (xoxb-…). Invite the bot to the channels it should read." },
+  { key: "google", name: "Google Workspace", label: "Gmail · Calendar · Sheets", group: "Core", mono: "G", hue: "#4285F4", what: "One Google sign-in for the whole platform.", vars: ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"], plain: ["GOOGLE_OAUTH_CLIENT_ID"], where: "backend/.env", paste: true, oauth: true },
+  { key: "claude", name: "Claude", label: "AI", group: "Core", mono: "Cl", hue: "#D97757", what: "Runs the agents, drafts replies and answers questions in Ask the Brain.", vars: ["ANTHROPIC_API_KEY"], where: "backend/.env", paste: true, test: true },
+  { key: "instantly", name: "Instantly", label: "Cold email", group: "Services", mono: "In", hue: "#2D6BFF", what: "Campaigns, replies and sending accounts. Feeds the Event Map's campaign picker.", vars: ["INSTANTLY_API_KEY"], where: "backend/.env", paste: true, test: true, how: "In Instantly: Settings → Integrations → API keys → Create (API v2). Instantly's API takes a key, not Google sign-in." },
+  { key: "luma", name: "Luma", label: "Events", group: "Services", mono: "Lu", hue: "#B54CFF", what: "Events and registrations.", vars: ["LUMA_API_KEY"], where: "backend/.env", paste: true, how: "In Luma: Calendar → Settings → Developer → API key (needs Luma Plus)." },
+  { key: "slack", name: "Slack", label: "Team chat", group: "Services", mono: "Sl", hue: "#611F69", what: "The Brain reads channels and, once you approve, posts updates.", vars: ["SLACK_BOT_TOKEN"], where: "backend/.env", paste: true, how: "At api.slack.com/apps create an app, add bot scopes channels:read, channels:history, groups:read, groups:history and chat:write, press “Install to Workspace”, then copy the Bot User OAuth Token (xoxb-…). Invite the bot to the channels it should read." },
+  { key: "storage", name: "Supabase", label: "App storage", group: "Infrastructure", mono: "Sb", hue: "#3ECF8E", what: "Saves workflows, the Event Map and settings for the whole team.", vars: ["VITE_SUPABASE_URL", "VITE_SUPABASE_ANON_KEY"], where: "frontend/.env.local" },
+  { key: "database", name: "Supabase", label: "Backend database", group: "Infrastructure", mono: "DB", hue: "#3ECF8E", what: "Leads, replies, events and agent runs.", vars: ["DATABASE_URL"], where: "backend/.env" },
 ];
+
+/* What each Google service does across the platform. Keys match the backend's SERVICE_SCOPES. */
+const GOOGLE_SERVICES = [
+  { key: "gmail", name: "Gmail", icon: MailIcon, color: "#EA4335", powers: "Reads the inbox for Ask the Brain; sends replies only after you approve them." },
+  { key: "calendar", name: "Calendar", icon: CalendarIcon, color: "#4285F4", powers: "Checks availability and adds meetings and event invites once approved." },
+  { key: "sheets", name: "Sheets", icon: SheetIcon, color: "#34A853", powers: "Reads lead and event sheets; workflows write rows back." },
+];
+
+const CLAUDE_POWERS = ["Ask the Brain", "Reply drafts", "Agents & workflows", "Copy analysis"];
 
 /* Quick starts for the Add drawer. Values must pass the backend's checks. */
 const TEMPLATES = [
@@ -41,7 +59,6 @@ const TEMPLATES = [
   { name: "Pipedrive", category: "CRM", purpose: "Add interested leads as deals.", base_url: "https://api.pipedrive.com", key_env: "PIPEDRIVE_API_KEY" },
   { name: "Apollo", category: "Data & enrichment", purpose: "Find and enrich leads before campaigns.", base_url: "https://api.apollo.io", key_env: "APOLLO_API_KEY" },
   { name: "Clay", category: "Data & enrichment", purpose: "Enrich lead lists with company data.", base_url: "", key_env: "CLAY_API_KEY" },
-  { name: "Slack", category: "Messaging", purpose: "Post hot leads and alerts to a team channel.", base_url: "https://slack.com/api", key_env: "SLACK_BOT_TOKEN" },
   { name: "Calendly", category: "Calendar", purpose: "Track meetings booked from replies.", base_url: "https://api.calendly.com", key_env: "CALENDLY_TOKEN" },
 ];
 
@@ -49,6 +66,7 @@ const CATEGORIES = ["Email", "CRM", "Events", "Data & enrichment", "Messaging", 
 const EMPTY = { name: "", category: "CRM", purpose: "", base_url: "", key_env: "" };
 const LABEL = { name: "Name", category: "Category", purpose: "What it's for", base_url: "API address", key_env: "Key variable" };
 const KEY_ENV = /^[A-Z][A-Z0-9_]{1,60}_(KEY|TOKEN|SECRET)$/;
+const IS_LOCAL = /^(localhost|127\.0\.0\.1)$/.test(window.location.hostname);
 
 async function send(path, method, body) {
   let res;
@@ -104,12 +122,12 @@ function statusOf(service, backend, google) {
 }
 
 const STATUS = {
-  connected: { tone: "good", icon: CircleCheckIcon, label: "Connected" },
-  missing: { tone: "neutral", icon: CircleDashedIcon, label: "Not connected" },
-  ready: { tone: "warn", icon: LogInIcon, label: "Ready to sign in" },
-  unknown: { tone: "warn", icon: AlertIcon, label: "Can't check" },
-  checking: { tone: "neutral", icon: CircleDashedIcon, label: "Checking…" },
-  nokey: { tone: "neutral", icon: CircleDashedIcon, label: "No key needed" },
+  connected: { tone: "good", icon: CircleCheckIcon, label: "Connected", dot: "bg-emerald-500" },
+  missing: { tone: "neutral", icon: CircleDashedIcon, label: "Not connected", dot: "bg-sub/50" },
+  ready: { tone: "warn", icon: LogInIcon, label: "Ready to sign in", dot: "bg-amber-500" },
+  unknown: { tone: "warn", icon: AlertIcon, label: "Can't check", dot: "bg-amber-500" },
+  checking: { tone: "neutral", icon: CircleDashedIcon, label: "Checking…", dot: "bg-sub/50 animate-pulse" },
+  nokey: { tone: "neutral", icon: CircleDashedIcon, label: "No key needed", dot: "bg-sub/50" },
 };
 
 /* ---------------------------------------------------------------- small pieces */
@@ -122,6 +140,19 @@ function Monogram({ text, hue, size = 40 }) {
       style={{ width: size, height: size, fontSize: size * 0.36, background: `linear-gradient(145deg, ${hue}, color-mix(in srgb, ${hue} 70%, #000))`, boxShadow: `0 4px 12px -6px ${hue}` }}
     >
       {text}
+    </span>
+  );
+}
+
+function GoogleMark({ size = 40 }) {
+  return (
+    <span aria-hidden="true" className="shrink-0 inline-flex items-center justify-center rounded-[11px] bg-white ring-1 ring-black/5 shadow-sm" style={{ width: size, height: size }}>
+      <svg viewBox="0 0 48 48" width={size * 0.55} height={size * 0.55}>
+        <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z" />
+        <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z" />
+        <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z" />
+        <path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z" />
+      </svg>
     </span>
   );
 }
@@ -141,13 +172,59 @@ function CopyChip({ text }) {
     <button
       type="button"
       onClick={async () => { try { await navigator.clipboard?.writeText(text); setDone(true); setTimeout(() => setDone(false), 1400); } catch { /* ignore */ } }}
-      className="group inline-flex max-w-full items-center gap-1.5 rounded-[7px] bg-muted px-2 py-1 font-mono text-[11.5px] text-ink transition-colors hover:bg-accent/10"
+      className="group inline-flex max-w-full items-center gap-1.5 self-start rounded-[7px] bg-panel px-2 py-1 font-mono text-[11.5px] text-ink ring-1 ring-line transition-colors hover:bg-accent/10"
       title={`Copy ${text}`}
       aria-label={`Copy ${text}`}
     >
       <span className="truncate">{text}</span>
       {done ? <CheckIcon size={12} className="shrink-0 text-accent" /> : <CopyIcon size={12} className="shrink-0 text-sub group-hover:text-accent" />}
     </button>
+  );
+}
+
+/** Smoothly opens and closes its children. Closed content is inert, so it can't be tabbed into. */
+function Collapse({ open, children }) {
+  return (
+    <div className={clsx("grid transition-[grid-template-rows,opacity] duration-300 ease-spring", open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")} {...(open ? {} : { inert: "" })}>
+      <div className="min-h-0 overflow-hidden">{children}</div>
+    </div>
+  );
+}
+
+function SectionTitle({ children, sub, action }) {
+  return (
+    <div className="mb-3 flex items-end justify-between gap-3">
+      <div className="min-w-0">
+        <h2 className="text-xs font-semibold uppercase tracking-wide text-sub">{children}</h2>
+        {sub && <p className="mt-1 text-[13px] text-sub">{sub}</p>}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+/** "Test connection": asks the backend whether the saved key works. */
+function TestButton({ service, disabled }) {
+  const [state, setState] = React.useState({ busy: false, result: null });
+  const run = async () => {
+    setState({ busy: true, result: null });
+    try {
+      setState({ busy: false, result: await send(`/api/connections/${service}/test`, "POST") });
+    } catch (e) {
+      setState({ busy: false, result: { ok: false, detail: e.message } });
+    }
+  };
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <button type="button" className="btn !py-1 !px-2.5 !text-xs self-start" onClick={run} disabled={disabled || state.busy}>
+        {state.busy ? <LoaderIcon size={13} className="animate-spin" /> : <ZapIcon size={13} />}{state.busy ? "Testing…" : "Test connection"}
+      </button>
+      {state.result && (
+        <span role="status" className={clsx("flex items-start gap-1.5 text-[12px]", state.result.ok ? "text-emerald-600" : "text-danger")}>
+          {state.result.ok ? <CheckIcon size={13} className="mt-px shrink-0" /> : <AlertIcon size={13} className="mt-px shrink-0" />}{state.result.detail}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -202,96 +279,252 @@ function KeyForm({ name, isSet, plain = false, disabled, onChange }) {
   );
 }
 
-const GOOGLE_SERVICES = { gmail: "Gmail", calendar: "Calendar", sheets: "Sheets" };
+const SavedNote = ({ offline }) => (offline
+  ? <span className="text-xs text-amber-600">Start the backend to save keys.</span>
+  : <span className="flex items-center gap-1.5 text-xs text-sub"><KeyIcon size={12} />Saved on the server only. Never shown again.</span>);
 
-/** Google: the OAuth client (two values), then one real Google sign-in for Gmail, Calendar and Sheets. */
-function GoogleConnect({ google, configured, offline, onChange }) {
-  const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState(null);
-  const missing = Object.entries(google.services ?? {}).filter(([, ok]) => !ok).map(([k]) => GOOGLE_SERVICES[k]);
-  if (google.connected) {
-    const disconnect = async () => {
-      setBusy(true);
-      setError(null);
-      try { await disconnectGoogle(); onChange(); } catch (e) { setError(e.message); } finally { setBusy(false); }
-    };
-    return (
-      <div className="flex flex-col gap-2 rounded-[10px] bg-emerald-500/10 px-3 py-2.5">
-        <span className="text-[13px] text-ink">Signed in{google.email ? <> as <span className="font-medium">{google.email}</span></> : ""}.</span>
-        <div className="flex flex-wrap gap-1.5">
-          {Object.entries(GOOGLE_SERVICES).map(([k, label]) => (
-            <Badge key={k} tone={google.services?.[k] ? "good" : "warn"}>{label}{google.services?.[k] ? "" : " · not allowed"}</Badge>
-          ))}
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {missing.length > 0 && <button type="button" className="btn-primary !py-1 !text-xs" disabled={offline} onClick={() => connectGoogle().catch((e) => setError(e.message))}><LogInIcon size={13} />Reconnect for {missing.join(", ")}</button>}
-          <button type="button" className="btn !py-1 !text-xs" disabled={busy || offline} onClick={disconnect}>{busy ? "Disconnecting…" : "Disconnect"}</button>
-        </div>
-        {error && <span className="text-[12px] text-danger" role="alert">{error}</span>}
-      </div>
-    );
-  }
+/* ---------------------------------------------------------------- Google Workspace */
+
+function Step({ n, done, active, last = false, title, children }) {
   return (
-    <div className="flex flex-col gap-1.5">
-      <button type="button" className="btn-primary !text-[13px] justify-center" disabled={!configured || offline} onClick={() => connectGoogle().catch((e) => setError(e.message))}>
-        <LogInIcon size={14} />Connect with Google
-      </button>
-      <span className="text-[11.5px] text-sub">{configured ? "Opens Google's sign-in. Choose the account whose inbox, calendar and sheets the Brain may use, and tick every permission." : "Save the client ID and secret above first."}</span>
-    </div>
+    <li className={clsx("relative flex gap-3", !last && "pb-4")}>
+      {!last && <span className="absolute left-[11px] top-7 bottom-1 w-px bg-line" aria-hidden="true" />}
+      <span className={clsx(
+        "relative mt-px flex h-[23px] w-[23px] shrink-0 items-center justify-center rounded-full text-[11.5px] font-semibold transition-colors duration-300",
+        done ? "bg-emerald-500 text-white" : active ? "bg-accent text-white" : "bg-muted text-sub",
+      )}>
+        {done ? <CheckIcon size={13} strokeWidth={3} /> : n}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className={clsx("text-[13.5px] font-medium", done || active ? "text-ink" : "text-sub")}>{title}</div>
+        {children && <div className="mt-1.5">{children}</div>}
+      </div>
+    </li>
   );
 }
 
-/* ---------------------------------------------------------------- built-in service card */
+function GooglePanel({ s, status, google, keys, offline, onChange }) {
+  const clientReady = !!keys.GOOGLE_OAUTH_CLIENT_ID && !!keys.GOOGLE_OAUTH_CLIENT_SECRET;
+  const services = google.services ?? {};
+  const allGranted = GOOGLE_SERVICES.every((g) => services[g.key]);
+  const missing = GOOGLE_SERVICES.filter((g) => !services[g.key]).map((g) => g.name);
+  const [setupOpen, setSetupOpen] = React.useState(false);
+  const [busy, setBusy] = React.useState(null);
+  const [error, setError] = React.useState(null);
+  const showSetup = setupOpen || (!clientReady && !offline);
+  const redirect = IS_LOCAL ? (google.redirect_uri ?? "http://localhost:8000/api/google/callback") : `${window.location.origin}/api/google/callback`;
 
-function ServiceCard({ s, status, keys, google, offline, onChange }) {
-  const [open, setOpen] = React.useState(false);
-  const connected = status === "connected";
+  const go = async () => {
+    setBusy("connect");
+    setError(null);
+    try { await connectGoogle(); } catch (e) { setError(e.message); setBusy(null); }
+  };
+  const disconnect = async () => {
+    setBusy("disconnect");
+    setError(null);
+    try { await disconnectGoogle(); onChange(); } catch (e) { setError(e.message); } finally { setBusy(null); }
+  };
+
   return (
-    <div className="card p-4 flex flex-col min-w-0">
-      <div className="flex items-start gap-3">
-        <Monogram text={s.mono} hue={s.hue} />
+    <section className="card flex w-full min-w-0 flex-col overflow-hidden" aria-labelledby="google-title">
+      <div className="flex items-start gap-3 p-5 pb-4">
+        <GoogleMark size={44} />
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="font-semibold">{s.name}</span>
-            <span className="text-xs text-sub">· {s.label}</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 id="google-title" className="font-display text-[16px] font-semibold">{s.name}</h3>
+            <StatusPill status={status} />
           </div>
-          <p className="text-[13px] text-sub mt-0.5">{s.what}</p>
+          <p className="mt-0.5 text-[13px] text-sub">Connect once and Gmail, Calendar and Sheets work everywhere in the platform.</p>
         </div>
       </div>
-      <div className="mt-3 flex items-center justify-between gap-2">
+
+      <div className="grid gap-5 px-5 pb-5 md:grid-cols-2">
+      <ul className="flex flex-col gap-2" aria-label="Google services">
+        {GOOGLE_SERVICES.map((g) => {
+          const on = !!services[g.key];
+          return (
+            <li key={g.key} className={clsx("flex items-start gap-3 rounded-[11px] border px-3 py-2.5 transition-colors", on ? "border-emerald-500/30 bg-emerald-500/5" : "border-line")}>
+              <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px]" style={{ background: `color-mix(in srgb, ${g.color} 14%, transparent)` }}>
+                <g.icon size={15} style={{ color: g.color }} aria-hidden="true" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-[13px] font-medium">{g.name}</span>
+                  <span className={clsx("ml-auto text-[11px]", on ? "text-emerald-600" : "text-sub")}>{on ? "Allowed" : "Not allowed yet"}</span>
+                </div>
+                <p className="mt-0.5 text-[11.5px] leading-snug text-sub">{g.powers}</p>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+
+      <ol aria-label="Google setup steps">
+        <Step n={1} done={clientReady} active={!clientReady} title="Add your Google OAuth client">
+          {clientReady && !setupOpen && (
+            <button type="button" className="text-[12px] text-accent hover:underline" onClick={() => setSetupOpen(true)}>Change client ID or secret</button>
+          )}
+          <Collapse open={showSetup}>
+            <div className="flex flex-col gap-3 rounded-[11px] bg-muted/60 p-3 text-xs text-sub">
+              <span className="leading-relaxed">
+                In Google Cloud, turn on the Gmail, Google Calendar and Google Sheets APIs, add yourself as a test user on the
+                OAuth consent screen, then create an OAuth client (type “Web application”) with this redirect address:
+              </span>
+              <CopyChip text={redirect} />
+              {s.vars.map((v) => <KeyForm key={v} name={v} isSet={!!keys[v]} plain={s.plain?.includes(v)} disabled={offline} onChange={onChange} />)}
+              <div className="flex items-center justify-between gap-2">
+                <SavedNote offline={offline} />
+                {clientReady && <button type="button" className="text-[12px] text-accent hover:underline" onClick={() => setSetupOpen(false)}>Done</button>}
+              </div>
+            </div>
+          </Collapse>
+        </Step>
+        <Step n={2} done={!!google.connected} active={clientReady && !google.connected} title={google.connected ? <>Signed in{google.email ? <> as <span className="font-semibold">{google.email}</span></> : ""}</> : "Sign in with Google"}>
+          {!google.connected && clientReady && <span className="text-[12px] text-sub">Choose the account whose inbox, calendar and sheets the platform may use, and tick every permission.</span>}
+        </Step>
+        <Step last n={3} done={!!google.connected && allGranted} active={!!google.connected && !allGranted} title={google.connected && !allGranted ? `Allow ${missing.join(", ")}` : "Every Google service ready"} />
+      </ol>
+      </div>
+
+      <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-line bg-muted/30 px-5 py-3.5">
+        {!google.connected ? (
+          <button type="button" className="btn-primary" disabled={!clientReady || offline || busy === "connect"} onClick={go}>
+            {busy === "connect" ? <LoaderIcon size={14} className="animate-spin" /> : <LogInIcon size={14} />}Connect with Google
+          </button>
+        ) : (
+          <>
+            {!allGranted && (
+              <button type="button" className="btn-primary" disabled={offline || !!busy} onClick={go}>
+                <LogInIcon size={14} />Reconnect for {missing.join(", ")}
+              </button>
+            )}
+            <button type="button" className="btn" disabled={offline || !!busy} onClick={go}>Switch account</button>
+            <button type="button" className="btn" disabled={offline || !!busy} onClick={disconnect}>{busy === "disconnect" ? "Disconnecting…" : "Disconnect"}</button>
+          </>
+        )}
+        <span className="ml-auto text-[11.5px] text-sub">{!clientReady && !offline ? "Finish step 1 first." : "The token stays on the server."}</span>
+        {error && <span className="basis-full text-[12px] text-danger" role="alert">{error}</span>}
+      </div>
+    </section>
+  );
+}
+
+/* ---------------------------------------------------------------- Claude */
+
+function ClaudePanel({ s, status, keys, offline, onChange, version }) {
+  const ai = useBackend(`/api/ai/status?v=${version}`, null);
+  const model = ai.data?.model;
+  const connected = status === "connected";
+  const [editing, setEditing] = React.useState(false);
+  const showKey = editing || (!connected && !offline);
+  return (
+    <section className="card flex w-full min-w-0 flex-col overflow-hidden" aria-labelledby="claude-title">
+      <div className="flex items-start gap-3 p-5 pb-4">
+        <Monogram text={<SparklesIcon size={19} />} hue={s.hue} size={44} />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 id="claude-title" className="font-display text-[16px] font-semibold">Claude</h3>
+            <StatusPill status={status} />
+          </div>
+          <p className="mt-0.5 text-[13px] text-sub">{s.what}</p>
+        </div>
+      </div>
+
+      <div className="grid gap-5 px-5 pb-5 md:grid-cols-2">
+      <div className="flex flex-col gap-3">
+      <dl className="grid grid-cols-2 gap-2 text-[12.5px]">
+        <div className="rounded-[11px] border border-line px-3 py-2.5">
+          <dt className="text-sub">Model</dt>
+          <dd className="mt-0.5 truncate font-mono text-[12.5px] text-ink" title={model}>{model ?? (ai.state === "loading" ? "…" : "—")}</dd>
+        </div>
+        <div className="rounded-[11px] border border-line px-3 py-2.5">
+          <dt className="text-sub">API key</dt>
+          <dd className="mt-0.5 text-ink">{keys.ANTHROPIC_API_KEY ? "Saved on the server" : offline ? "Can't check" : "Not added"}</dd>
+        </div>
+      </dl>
+
+      <div className="flex flex-wrap gap-1.5" aria-label="Claude powers">
+        {CLAUDE_POWERS.map((p) => <span key={p} className="chip bg-muted text-[11.5px] text-sub">{p}</span>)}
+      </div>
+      </div>
+
+      <div className="flex flex-col gap-3">
+        {connected && !editing && (
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <TestButton service="claude" disabled={offline} />
+            <button type="button" className="text-[12px] text-accent hover:underline" onClick={() => setEditing(true)}>Replace key</button>
+          </div>
+        )}
+        <Collapse open={showKey}>
+          <div className="flex flex-col gap-3 rounded-[11px] bg-muted/60 p-3 text-xs text-sub">
+            <span className="leading-relaxed">
+              Create a key at <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-accent hover:underline">console.anthropic.com <ExternalLinkIcon size={11} /></a>{" "}
+              → API keys, then paste it here. Claude's API uses a key; there is no Google sign-in for it.
+            </span>
+            <KeyForm name="ANTHROPIC_API_KEY" isSet={!!keys.ANTHROPIC_API_KEY} disabled={offline} onChange={() => { setEditing(false); onChange(); }} />
+            <div className="flex items-center justify-between gap-2">
+              <SavedNote offline={offline} />
+              {connected && <button type="button" className="text-[12px] text-accent hover:underline" onClick={() => setEditing(false)}>Cancel</button>}
+            </div>
+          </div>
+        </Collapse>
+      </div>
+      </div>
+
+      <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-line bg-muted/30 px-5 py-3.5">
+        <Link to="/settings/usage" className="btn"><UsageIcon size={14} />Usage & cost</Link>
+        <span className="ml-auto text-[11.5px] text-sub">{connected ? "Testing reads the model's details. It uses no tokens." : "The key is used only on the server."}</span>
+      </div>
+    </section>
+  );
+}
+
+/* ---------------------------------------------------------------- service row */
+
+function ServiceRow({ s, status, keys, offline, onChange }) {
+  const [open, setOpen] = React.useState(false);
+  const connected = status === "connected";
+  const panelId = `svc-${s.key}`;
+  return (
+    <li id={`integration-${s.key}`} className="scroll-mt-24">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-4">
+        <Monogram text={s.mono} hue={s.hue} size={38} />
+        <div className="min-w-[180px] flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold">{s.name}</span>
+            <span className="text-xs text-sub">{s.label}</span>
+          </div>
+          <p className="mt-0.5 text-[13px] text-sub">{s.what}</p>
+        </div>
         <StatusPill status={status} />
-        <button type="button" className="btn !py-1 !px-2 !text-xs" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-          {connected ? "Manage" : "Connect"}
+        <button type="button" className={clsx(connected || !s.paste ? "btn" : "btn-primary", "!py-1.5 !px-3 !text-xs")} aria-expanded={open} aria-controls={panelId} onClick={() => setOpen((o) => !o)}>
+          {connected ? "Manage" : s.paste ? "Connect" : "Set up"}
           <ChevronDownIcon size={13} className={clsx("transition-transform duration-200", open && "rotate-180")} />
         </button>
       </div>
-      <div className={clsx("grid transition-[grid-template-rows,opacity] duration-300 ease-spring", open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")} {...(open ? {} : { inert: "" })}>
-        <div className="min-h-0 overflow-hidden">
+      <Collapse open={open}>
+        <div id={panelId} className="px-5 pb-5 sm:pl-[78px]">
           {s.paste ? (
-            <div className="mt-3 pt-3 border-t border-line text-xs text-sub flex flex-col gap-3">
-              {s.how && <span>{s.how}</span>}
-              {s.oauth && (
-                <span>
-                  1. In Google Cloud, turn on the Gmail, Google Calendar and Google Sheets APIs, add yourself as a test user on the
-                  OAuth consent screen, then create an OAuth client (type “Web application”) with this redirect address: <span className="inline-block mt-1"><CopyChip text={/^(localhost|127\.0\.0\.1)$/.test(window.location.hostname) ? (google.redirect_uri ?? "http://localhost:8000/api/google/callback") : `${window.location.origin}/api/google/callback`} /></span>
-                </span>
-              )}
-              {s.oauth && <span>2. Paste its client ID and secret:</span>}
-              {s.vars.map((v) => <KeyForm key={v} name={v} isSet={!!keys[v]} plain={s.plain?.includes(v)} disabled={offline} onChange={onChange} />)}
-              {s.oauth && <span>3. Sign in:</span>}
-              {s.oauth && <GoogleConnect google={google} configured={!!keys.GOOGLE_OAUTH_CLIENT_ID && !!keys.GOOGLE_OAUTH_CLIENT_SECRET} offline={offline} onChange={onChange} />}
-              {offline ? <span className="text-amber-600">Start the backend to save keys.</span> : <span className="flex items-center gap-1.5"><KeyIcon size={12} />Saved on the server only. It is never shown again.</span>}
+            <div className="grid gap-4 rounded-[12px] bg-muted/60 p-4 text-xs text-sub md:grid-cols-2">
+              <div className="flex flex-col gap-3">
+                {s.how && <span className="leading-relaxed">{s.how}</span>}
+                {s.test && connected && <TestButton service={s.key} disabled={offline} />}
+              </div>
+              <div className="flex flex-col gap-3">
+                {s.vars.map((v) => <KeyForm key={v} name={v} isSet={!!keys[v]} plain={s.plain?.includes(v)} disabled={offline} onChange={onChange} />)}
+                <SavedNote offline={offline} />
+              </div>
             </div>
           ) : (
-            <div className="mt-3 pt-3 border-t border-line text-xs text-sub flex flex-col gap-2">
+            <div className="flex flex-col gap-2 rounded-[12px] bg-muted/60 p-4 text-xs text-sub">
               <span>{connected ? "Set in" : "Add to"} <code className="text-ink">{s.where}</code>:</span>
               <div className="flex flex-wrap gap-1.5">{s.vars.map((v) => <CopyChip key={v} text={v} />)}</div>
               {!connected && <span>Then restart {s.where.startsWith("frontend") ? "the frontend" : "the backend"} and press Refresh.</span>}
             </div>
           )}
         </div>
-      </div>
-    </div>
+      </Collapse>
+    </li>
   );
 }
 
@@ -435,8 +668,11 @@ function AddIntegrationDrawer({ open, onClose, onAdded, existing }) {
 
 /* ---------------------------------------------------------------- page */
 
-const FILTERS = [["all", "All"], ["connected", "Connected"], ["missing", "Needs setup"]];
 const isOk = (x) => x.status === "connected" || x.status === "nokey";
+const GROUPS = [
+  ["Services", "Outreach, events and team chat. Each takes an API key."],
+  ["Infrastructure", "Where the app keeps its data. Set in environment files."],
+];
 
 function IntegrationsSettingsPage() {
   const [version, setVersion] = React.useState(0);
@@ -449,24 +685,15 @@ function IntegrationsSettingsPage() {
   const [adding, setAdding] = React.useState(false);
   const [removing, setRemoving] = React.useState(null);
   const [note, setNote] = React.useState(null);
-  const [filter, setFilter] = React.useState("all");
-  const [q, setQ] = React.useState("");
   const refresh = () => setVersion((v) => v + 1);
 
   const services = SERVICES.map((s) => ({ ...s, status: statusOf(s, backend, google) }));
+  const byKey = Object.fromEntries(services.map((s) => [s.key, s]));
   const customRows = custom.rows.map((r) => ({ ...r, status: r.key_env ? (r.configured ? "connected" : "missing") : "nokey" }));
   const all = [...services, ...customRows];
   const connected = all.filter(isOk).length;
   const pct = all.length ? Math.round((connected / all.length) * 100) : 0;
-  const match = (x) => {
-    if (filter === "connected" && !isOk(x)) return false;
-    if (filter === "missing" && isOk(x)) return false;
-    const hay = `${x.name} ${x.label ?? ""} ${x.category ?? ""} ${x.what ?? x.purpose ?? ""}`.toLowerCase();
-    return hay.includes(q.trim().toLowerCase());
-  };
-  const groups = ["Core", "Data sources"].map((g) => [g, services.filter((s) => s.group === g && match(s))]).filter(([, rows]) => rows.length);
-  const shownCustom = customRows.filter(match);
-  const nothingShown = !groups.length && !shownCustom.length && (q || filter !== "all");
+  const offline = backend.offline;
 
   const remove = async () => {
     const row = removing;
@@ -479,12 +706,13 @@ function IntegrationsSettingsPage() {
     }
     refresh();
   };
+  const jump = (key) => document.getElementById(`integration-${key}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
 
   return (
     <React.Fragment>
       <PageHeader
         title="Integrations"
-        sub="Connect a service by pasting its API key, or sign in with Google once for Gmail, Calendar and Sheets. Keys are saved on the server and never shown again."
+        sub="Connect, check and manage every service the platform uses. Keys are saved on the server and never shown again."
         actions={
           <div className="flex gap-2">
             <button type="button" className="btn" onClick={refresh}><RefreshIcon size={14} className={clsx((backend.loading || custom.loading) && "animate-spin")} />Refresh</button>
@@ -495,91 +723,95 @@ function IntegrationsSettingsPage() {
         }
       />
 
-      {/* Summary */}
-      <div className="card p-4 mb-5 flex flex-col gap-4 sm:flex-row sm:items-center">
-        <div className="flex items-center gap-4 min-w-0 flex-1">
-          <div className="relative h-14 w-14 shrink-0" role="img" aria-label={`${connected} of ${all.length} connected`}>
-            <svg viewBox="0 0 36 36" className="h-14 w-14 -rotate-90">
-              <circle cx="18" cy="18" r="15.5" fill="none" stroke="rgb(var(--muted))" strokeWidth="4" />
-              <circle cx="18" cy="18" r="15.5" fill="none" stroke="rgb(var(--accent))" strokeWidth="4" strokeLinecap="round" strokeDasharray={`${(pct / 100) * 97.4} 97.4`} style={{ transition: "stroke-dasharray .6s cubic-bezier(.2,.9,.25,1)" }} />
-            </svg>
-            <span className="absolute inset-0 flex items-center justify-center text-[13px] font-semibold num">{pct}%</span>
+      {/* Overview */}
+      <div className="card mb-6 p-5">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+          <div className="flex min-w-0 flex-1 items-center gap-4">
+            <div className="relative h-14 w-14 shrink-0" role="img" aria-label={`${connected} of ${all.length} connected`}>
+              <svg viewBox="0 0 36 36" className="h-14 w-14 -rotate-90">
+                <circle cx="18" cy="18" r="15.5" fill="none" stroke="rgb(var(--muted))" strokeWidth="4" />
+                <circle cx="18" cy="18" r="15.5" fill="none" stroke="rgb(var(--accent))" strokeWidth="4" strokeLinecap="round" strokeDasharray={`${(pct / 100) * 97.4} 97.4`} style={{ transition: "stroke-dasharray .6s cubic-bezier(.2,.9,.25,1)" }} />
+              </svg>
+              <span className="num absolute inset-0 flex items-center justify-center text-[13px] font-semibold">{pct}%</span>
+            </div>
+            <div className="min-w-0">
+              <div className="font-display text-lg font-semibold leading-tight"><span className="num">{connected}</span> of <span className="num">{all.length}</span> connected</div>
+              <div className="text-sm text-sub">{all.length - connected ? `${all.length - connected} still need${all.length - connected === 1 ? "s" : ""} a key or setup.` : "Everything is set up."}</div>
+            </div>
           </div>
-          <div className="min-w-0">
-            <div className="font-display text-lg font-semibold leading-tight"><span className="num">{connected}</span> of <span className="num">{all.length}</span> connected</div>
-            <div className="text-sm text-sub">{all.length - connected ? `${all.length - connected} still need${all.length - connected === 1 ? "s" : ""} a key or setup.` : "Everything is set up."}</div>
-          </div>
-        </div>
-        <div className={clsx("flex items-center gap-2.5 rounded-[10px] px-3 py-2 text-sm self-start sm:self-auto", backend.offline ? "bg-amber-500/10" : "bg-muted")}>
-          <ServerIcon size={15} className={backend.offline ? "text-amber-500" : "text-sub"} />
-          <span className="flex items-center gap-1.5">
-            <span className={clsx("h-2 w-2 rounded-full", backend.loading ? "bg-sub animate-pulse" : backend.offline ? "bg-amber-500" : "bg-emerald-500")} />
-            {backend.loading ? "Checking backend…" : backend.offline ? "Backend offline" : "Backend online"}
-          </span>
-        </div>
-      </div>
-      {backend.offline && (
-        <div className="mb-5 flex gap-3 rounded-[12px] border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm">
-          <AlertIcon size={16} className="text-amber-500 shrink-0 mt-0.5" />
-          <div className="min-w-0 text-sub">
-            <span className="text-ink font-medium">Server keys can't be checked right now.</span> The backend isn't running, so only app storage shows its real status. Start it from the <code className="text-ink">backend</code> folder, then press Refresh.
+          <div className={clsx("flex items-center gap-2.5 self-start rounded-[10px] px-3 py-2 text-sm sm:self-auto", offline ? "bg-amber-500/10" : "bg-muted")}>
+            <ServerIcon size={15} className={offline ? "text-amber-500" : "text-sub"} />
+            <span className="flex items-center gap-1.5">
+              <span className={clsx("h-2 w-2 rounded-full", backend.loading ? "bg-sub animate-pulse" : offline ? "bg-amber-500" : "bg-emerald-500")} />
+              {backend.loading ? "Checking backend…" : offline ? "Backend offline" : "Backend online"}
+            </span>
           </div>
         </div>
-      )}
-
-      {/* Filters */}
-      <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="inline-flex self-start rounded-[10px] bg-muted p-0.5" role="tablist" aria-label="Filter integrations">
-          {FILTERS.map(([k, label]) => (
-            <button key={k} type="button" role="tab" aria-selected={filter === k} onClick={() => setFilter(k)}
-              className={clsx("rounded-[8px] px-3 py-1.5 text-[13px] transition-all", filter === k ? "bg-panel text-ink font-medium shadow-sm" : "text-sub hover:text-ink")}>
-              {label}
+        <div className="mt-4 flex flex-wrap gap-1.5 border-t border-line pt-4">
+          {services.map((s) => (
+            <button key={s.key} type="button" onClick={() => jump(s.key)} className="inline-flex items-center gap-1.5 rounded-full border border-line px-2.5 py-1 text-[12px] text-ink transition-colors hover:bg-muted" title={STATUS[s.status].label}>
+              <span className={clsx("h-1.5 w-1.5 rounded-full", STATUS[s.status].dot)} aria-hidden="true" />
+              {s.key === "database" ? "Database" : s.key === "storage" ? "App storage" : s.name}
+              <span className="sr-only">: {STATUS[s.status].label}</span>
             </button>
           ))}
         </div>
-        <label className="relative block sm:w-64">
-          <SearchIcon size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-sub" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find an integration" aria-label="Find an integration" className="ctl w-full !pl-8" />
-        </label>
+      </div>
+      {offline && (
+        <div className="mb-6 flex gap-3 rounded-[12px] border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm">
+          <AlertIcon size={16} className="mt-0.5 shrink-0 text-amber-500" />
+          <div className="min-w-0 text-sub">
+            <span className="font-medium text-ink">Server keys can't be checked right now.</span> The backend isn't running, so only app storage shows its real status. Start it from the <code className="text-ink">backend</code> folder, then press Refresh.
+          </div>
+        </div>
+      )}
+
+      {/* Core connections */}
+      <SectionTitle sub="Google and Claude power most of the platform. Set these up first.">Core connections</SectionTitle>
+      <div className="mb-8 grid gap-4">
+        <div id="integration-google" className="flex scroll-mt-24">
+          <GooglePanel s={byKey.google} status={byKey.google.status} google={google} keys={keys} offline={offline} onChange={refresh} />
+        </div>
+        <div id="integration-claude" className="flex scroll-mt-24">
+          <ClaudePanel s={byKey.claude} status={byKey.claude.status} keys={keys} offline={offline} onChange={refresh} version={version} />
+        </div>
       </div>
 
-      {nothingShown && <div className="card p-6 mb-7 text-center text-sm text-sub">Nothing matches. <button type="button" className="text-accent hover:underline" onClick={() => { setQ(""); setFilter("all"); }}>Show all</button></div>}
-
-      {groups.map(([g, rows]) => (
-        <section key={g} className="mb-7">
-          <h2 className="text-xs font-semibold uppercase tracking-wide text-sub mb-2.5">{g}</h2>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 items-start">
-            {rows.map((s) => <ServiceCard key={s.key} s={s} status={s.status} keys={keys} google={google} offline={backend.offline} onChange={refresh} />)}
-          </div>
+      {/* Services and infrastructure */}
+      {GROUPS.map(([group, sub]) => (
+        <section key={group} className="mb-8">
+          <SectionTitle sub={sub}>{group}</SectionTitle>
+          <ul className="card divide-y divide-line overflow-hidden">
+            {services.filter((s) => s.group === group).map((s) => <ServiceRow key={s.key} s={s} status={s.status} keys={keys} offline={offline} onChange={refresh} />)}
+          </ul>
         </section>
       ))}
 
-      {!nothingShown && (
-        <section>
-          <div className="mb-2.5">
-            <h2 className="text-xs font-semibold uppercase tracking-wide text-sub">Third-party</h2>
-            <p className="text-[13px] text-sub mt-1">Services you added. Paste each key on its card. Agents can use one once a connector for it is built.</p>
+      {/* Third-party */}
+      <section>
+        <SectionTitle
+          sub="Services you added. Paste each key on its card. Agents can use one once a connector for it is built."
+          action={customRows.length > 0 && <button type="button" className="btn !py-1 !text-xs" onClick={() => setAdding(true)} disabled={custom.offline}><PlusIcon size={13} />Add</button>}
+        >
+          Third-party
+        </SectionTitle>
+        {note && <p className={clsx("mb-3 text-sm", note.tone === "bad" ? "text-danger" : "text-sub")} role="status">{note.text}</p>}
+        {custom.loading ? (
+          <div className="grid items-start gap-3 sm:grid-cols-2 xl:grid-cols-3">{[0, 1].map((i) => <div key={i} className="card h-[132px] animate-pulse" />)}</div>
+        ) : custom.offline ? (
+          <div className="card p-6 text-center text-sm text-sub">Start the backend to see and add third-party integrations.</div>
+        ) : customRows.length ? (
+          <div className="grid items-start gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {customRows.map((r) => <CustomCard key={r.id} r={r} onRemove={setRemoving} onChange={refresh} />)}
           </div>
-          {note && <p className={clsx("mb-3 text-sm", note.tone === "bad" ? "text-danger" : "text-sub")} role="status">{note.text}</p>}
-          {custom.loading ? (
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 items-start">{[0, 1].map((i) => <div key={i} className="card h-[132px] animate-pulse" />)}</div>
-          ) : custom.offline ? (
-            <div className="card p-6 text-center text-sm text-sub">Start the backend to see and add third-party integrations.</div>
-          ) : shownCustom.length ? (
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 items-start">
-              {shownCustom.map((r) => <CustomCard key={r.id} r={r} onRemove={setRemoving} onChange={refresh} />)}
-            </div>
-          ) : customRows.length ? (
-            <div className="card p-6 text-center text-sm text-sub">No third-party integrations match this filter.</div>
-          ) : (
-            <button type="button" onClick={() => setAdding(true)} className="group w-full rounded-[14px] border-2 border-dashed border-line p-6 text-center transition-colors hover:border-accent/50 hover:bg-accent/5">
-              <span className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-accent/10 text-accent transition-transform group-hover:scale-105"><PlusIcon size={18} /></span>
-              <span className="block text-sm font-medium">Add your first third-party integration</span>
-              <span className="block text-xs text-sub mt-1">HubSpot, Apollo, Slack, Calendly and more, or any service with an API.</span>
-            </button>
-          )}
-        </section>
-      )}
+        ) : (
+          <button type="button" onClick={() => setAdding(true)} className="group w-full rounded-[14px] border-2 border-dashed border-line p-6 text-center transition-colors hover:border-accent/50 hover:bg-accent/5">
+            <span className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-accent/10 text-accent transition-transform group-hover:scale-105"><PlusIcon size={18} /></span>
+            <span className="block text-sm font-medium">Add your first third-party integration</span>
+            <span className="mt-1 block text-xs text-sub">HubSpot, Apollo, Calendly and more, or any service with an API.</span>
+          </button>
+        )}
+      </section>
 
       <AddIntegrationDrawer
         open={adding}

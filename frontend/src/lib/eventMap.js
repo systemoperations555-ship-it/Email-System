@@ -3,7 +3,8 @@
 
   Rules (build plan R3), enforced here and later again in the backend's guarded_send:
   - The event is picked from a list of known Luma events: the seeded ones plus events a person added by hand
-    on the Event Map page (name, city, date and its Luma link, checked to be a luma.com / lu.ma page).
+    on the Event Map page (name, city, date and its Luma link, checked to be a luma.com / lu.ma page, plus the
+    Instantly campaign that invites people to it, picked from the connected account's live campaign list).
     A reply never contains a link typed into the reply itself.
   - A row only gives a link once a person has confirmed it. Any edit bumps the version and
     un-confirms the row until someone confirms the new version.
@@ -130,8 +131,17 @@ async function saveRow(campaignId, row) {
   else writeLocal(STORE_KEY, map);
 }
 
-/** Add an event by hand. Throws with a readable message when a field is missing or the link isn't a Luma page. */
-export async function addEvent({ name, city, date, link }) {
+/** The Instantly campaign stored on an event: { id, name } from the live campaign list, or null. */
+function cleanCampaign(c) {
+  if (!c?.id) return null;
+  return { id: String(c.id).slice(0, 80), name: String(c.name ?? "Untitled campaign").slice(0, 160) };
+}
+
+/**
+ * Add an event by hand. Throws with a readable message when a field is missing or the link isn't a Luma page.
+ * `instantlyCampaign` ({ id, name }, optional) is the Instantly campaign that invites people to this event.
+ */
+export async function addEvent({ name, city, date, link, instantlyCampaign }) {
   const slug = lumaSlug(link);
   if (!String(name ?? "").trim()) throw new Error("Give the event a name.");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date ?? ""))) throw new Error("Pick the event date.");
@@ -144,6 +154,7 @@ export async function addEvent({ name, city, date, link }) {
     city: String(city ?? "").trim().slice(0, 60),
     date,
     slug,
+    instantlyCampaign: cleanCampaign(instantlyCampaign),
     custom: true,
     by: session?.user?.email ?? null,
     created: new Date().toISOString(),
@@ -156,6 +167,18 @@ export async function addEvent({ name, city, date, link }) {
     publish({});
   }
   return event;
+}
+
+/** Change (or clear, with null) the Instantly campaign linked to a hand-added event. */
+export async function setEventCampaign(id, campaign) {
+  const instantlyCampaign = cleanCampaign(campaign);
+  if (EVENT_MAP_SHARED) {
+    await supabaseDb.collection(EVENTS_COLLECTION).doc(id).update({ instantlyCampaign });
+  } else {
+    customEvents = customEvents.map((e) => (e.id === id ? { ...e, instantlyCampaign } : e));
+    writeLocal(EVENTS_KEY, customEvents);
+    publish({});
+  }
 }
 
 /** Remove a hand-added event. Refused while a campaign still points to it. */

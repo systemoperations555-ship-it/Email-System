@@ -1,5 +1,16 @@
 # Changelog
 
+## Instantly campaign on Event Map events, redesigned Integrations page (2026-12-15)
+
+- Event Map: "Add event" has an Instantly campaign dropdown filled live from the connected Instantly account
+  (`GET /api/connections/instantly/campaigns`, all pages, sorted, with status). The campaign is saved on the
+  event (`instantlyCampaign: {id, name}`) and can be changed from the "Events added by hand" list.
+- Integrations page: an overview with a status chip per service; a central Google Workspace panel (one sign-in
+  for Gmail, Calendar and Sheets, what each powers, a 3-step setup tracker, reconnect / switch / disconnect); a
+  Claude panel (model, key, setup); Instantly, Luma, Slack and Supabase as expandable rows.
+- "Test connection" for Claude and Instantly (`POST /api/connections/{claude|instantly}/test`). The Claude check
+  looks up the configured model, so it uses no tokens. No key is ever returned.
+
 ## Backend on Vercel, with sign-in (2026-12-15)
 
 - Claude now runs through the Claude API (`anthropic` SDK) with a small tool loop in `app/ai/claude.py`,
