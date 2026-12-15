@@ -7,11 +7,17 @@
   "functions": {
     "api/index.py": {
       "maxDuration": 300,
-      "excludeFiles": "{frontend/**,**/node_modules/**,backend/.venv/**,backend/tests/**,backend/docs/**,backend/migrations/**,backend/scripts/**,backend/data/**,**/__pycache__/**,backend/Dockerfile,backend/docker-compose.yml,backend/Makefile,backend/alembic.ini,backend/requirements.lock.txt}"
+      "excludeFiles": "{frontend/**,backend/tests/**,backend/docs/**,backend/migrations/**,backend/scripts/**}"
     }
   },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index" },
-    { "source": "/health/(.*)", "destination": "/api/index" }
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/health/(.*)",
+      "destination": "/api/index"
+    }
   ]
 }
