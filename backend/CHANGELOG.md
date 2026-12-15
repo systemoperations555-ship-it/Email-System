@@ -1,5 +1,15 @@
 # Changelog
 
+## Claude connector: use a Claude plan with this system (2026-12-15)
+
+- `app/api/mcp.py`: a custom connector for claude.ai and the Claude apps at `/api/mcp` (MCP over streamable
+  HTTP, stateless JSON answers) exposing the Brain's tools. Nothing is sent from it: `propose_action` only queues
+  actions for the Approval Center.
+- Sign-in is OAuth 2.1 with dynamic client registration and PKCE, discovered through `/.well-known/...`. The
+  website's new "Allow Claude" page (`#/connect-claude`) approves it for a signed-in team member. Codes and
+  tokens are signed (itsdangerous), so any server instance can check them; refreshes check the team list again.
+- `vercel.json` sends `/.well-known/*` to the backend. The Claude card on Integrations shows the connector address.
+
 ## Instantly campaign on Event Map events, redesigned Integrations page (2026-12-15)
 
 - Event Map: "Add event" has an Instantly campaign dropdown filled live from the connected Instantly account

@@ -446,6 +446,16 @@ function ClaudePanel({ s, status, keys, offline, onChange, version }) {
       <div className="flex flex-wrap gap-1.5" aria-label="Claude powers">
         {CLAUDE_POWERS.map((p) => <span key={p} className="chip bg-muted text-[11.5px] text-sub">{p}</span>)}
       </div>
+
+      <div className="flex flex-col gap-2 rounded-[11px] border border-line px-3 py-2.5 text-xs text-sub">
+        <span className="text-[12.5px] font-medium text-ink">Have a Claude plan (Pro, Max, Team)? Use it here.</span>
+        <span className="leading-relaxed">
+          In claude.ai open Settings → Connectors → Add custom connector, paste this address, then sign in and press Allow.
+          Your Claude chats can then use this system's tools; usage counts against your plan. Ask the Brain and the
+          agents on this website still need an API key.
+        </span>
+        <div><CopyChip text={`${window.location.origin}/api/mcp`} /></div>
+      </div>
       </div>
 
       <div className="flex flex-col gap-3">

@@ -18,6 +18,10 @@
     {
       "source": "/health/(.*)",
       "destination": "/api/index"
+    },
+    {
+      "source": "/.well-known/(.*)",
+      "destination": "/api/index"
     }
   ]
 }
