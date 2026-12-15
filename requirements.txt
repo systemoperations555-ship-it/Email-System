@@ -1,4 +1,4 @@
-# Packages the API needs on Vercel (api/index.py). The full development set is in pyproject.toml.
+# Packages the backend needs on Vercel (api/index.py). The full development set is in backend/pyproject.toml.
 fastapi==0.165.2
 anthropic==2.21.0
 asyncpg==0.32.0

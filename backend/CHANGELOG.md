@@ -16,8 +16,10 @@
   (`app/private_store.py`). `scripts/copy_settings_to_supabase.py` copies this computer's `.env` there once.
 - Google sign-in works from the website: a signed `state` instead of one in memory, and the callback address
   follows the site the person is on (`https://<site>/api/google/callback`).
-- Vercel: `backend/api/index.py`, `backend/vercel.json` (one Python function, up to 300 s) and
-  `backend/requirements.txt`.
+- Vercel: one project serves both. `vercel.json` at the repo root builds the website from `frontend/` and runs
+  the backend as one Python function (`api/index.py`, up to 300 s, packages in `requirements.txt`); `/api/*` and
+  `/health/*` go to it. The project's Root Directory must be empty (the repo root) and DATABASE_URL set in its
+  environment variables; everything else is pasted on the Integrations page.
 
 ## Usage & cost page: Claude tokens and dollars (2026-12-15)
 

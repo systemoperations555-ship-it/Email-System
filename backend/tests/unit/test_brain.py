@@ -324,6 +324,15 @@ def test_google_never_redirects_elsewhere(monkeypatch: pytest.MonkeyPatch) -> No
     assert google.take_state(state + "x") is None  # a forged state
 
 
+def test_google_may_return_to_the_site_the_request_came_to(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.api.google import _safe_return
+
+    req = SimpleNamespace(url=SimpleNamespace(netloc="site.example.app"))
+    assert _safe_return("https://site.example.app/#/x", req) == "https://site.example.app/#/x"  # type: ignore[arg-type]
+    assert _safe_return("https://evil.example/#/x", req) == "/"  # type: ignore[arg-type]
+    assert _safe_return("http://site.example.app/#/x", req) == "/"  # type: ignore[arg-type]
+
+
 def test_google_callback_on_the_website_uses_the_website_address(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ADMIN_APP_ORIGINS", "https://team.example.app")
     c = _google_client(monkeypatch)

@@ -7,7 +7,7 @@ from html import escape
 from typing import Any
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
@@ -18,13 +18,16 @@ from app.settings import get_settings
 router = APIRouter(prefix="/api/google", tags=["google"])
 
 
-def _safe_return(url: str | None) -> str:
-    """Only send the browser back to this app (localhost or an allowed admin origin)."""
+def _safe_return(url: str | None, request: Request | None = None) -> str:
+    """Only send the browser back to this app: localhost, an allowed admin origin, or the site this request
+    came to (on Vercel the website and the backend share one address)."""
     if not url:
         return "/"
     p = urlparse(url)
     origin = f"{p.scheme}://{p.netloc}"
     allowed = {o.rstrip("/") for o in get_settings().ADMIN_APP_ORIGINS}
+    if request is not None:
+        allowed.add(f"https://{request.url.netloc}")
     if p.scheme in {"http", "https"} and (p.hostname in {"localhost", "127.0.0.1"} or origin in allowed):
         return url
     return "/"
@@ -60,10 +63,10 @@ class ConnectIn(BaseModel):
 
 
 @router.post("/connect", dependencies=[Depends(require_admin)])
-async def connect_url(body: ConnectIn) -> dict[str, str]:
+async def connect_url(body: ConnectIn, request: Request) -> dict[str, str]:
     """The Google consent address. The web app sends the browser there (it can't add a sign-in header to a
     plain link, so this is a POST)."""
-    back = _safe_return(body.return_to)
+    back = _safe_return(body.return_to, request)
     try:
         return {"url": google.consent_url(back, _callback_for(back))}
     except ConnectorError as exc:
