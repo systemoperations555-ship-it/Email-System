@@ -457,9 +457,13 @@ function ClaudePanel({ s, status, keys, offline, onChange, version }) {
         )}
         <Collapse open={showKey}>
           <div className="flex flex-col gap-3 rounded-[11px] bg-muted/60 p-3 text-xs text-sub">
+            <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noreferrer" className="btn-primary !text-[13px] justify-center">
+              Open Claude Console <ExternalLinkIcon size={13} />
+            </a>
             <span className="leading-relaxed">
-              Create a key at <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-accent hover:underline">console.anthropic.com <ExternalLinkIcon size={11} /></a>{" "}
-              → API keys, then paste it here. Claude's API uses a key; there is no Google sign-in for it.
+              Sign in there (Continue with Google works), press Create key, copy it and paste it below. Claude plans
+              (Pro, Max, Team) can't be used by apps like this one: the API is billed per use, separately. Set a
+              monthly spend limit under Billing in the Console.
             </span>
             <KeyForm name="ANTHROPIC_API_KEY" isSet={!!keys.ANTHROPIC_API_KEY} disabled={offline} onChange={() => { setEditing(false); onChange(); }} />
             <div className="flex items-center justify-between gap-2">
