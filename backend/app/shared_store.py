@@ -182,3 +182,6 @@ APPROVALS = Collection("agent_approvals", "approvals.json", 300)
 USAGE = Collection("ai_usage", "usage.json", 5000)
 # Team-wide agent settings, one row per agent key (e.g. the Reply Agent's reply_mode).
 AGENT_SETTINGS = Collection("agent_settings", "agent_settings.json", 50)
+# Claude connector (app/api/mcp.py): one row per sign-in code (used once) and per signed-in Claude session.
+MCP_CODES = Collection("mcp_codes", "mcp_codes.json", 500)
+MCP_SESSIONS = Collection("mcp_sessions", "mcp_sessions.json", 500)

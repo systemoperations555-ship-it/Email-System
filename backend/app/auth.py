@@ -28,7 +28,7 @@ from fastapi import Depends, HTTPException, Request
 from app.logging import get_logger
 from app.paths import ON_VERCEL
 from app.settings import Settings, get_settings
-from app.shared_store import StoreError, _sql
+from app.shared_store import StoreError, _sql, use_cloud
 
 log = get_logger(__name__)
 
@@ -79,6 +79,22 @@ async def _in_members_table(email: str) -> bool:
         return False  # no team table (or no database): only the *_EMAILS settings count
 
 
+async def is_member(email: str, *, strict: bool = False) -> bool:
+    """On the team list (any *_EMAILS setting, or public.app_members).
+
+    strict: when the shared database is in use but can't be reached, raise StoreError instead of answering
+    "not a member", so a short outage isn't mistaken for someone being removed from the team.
+    """
+    email = email.lower()
+    if email in _team(get_settings()):
+        return True
+    if strict and use_cloud():
+        return bool(
+            await _sql("fetchval", "select exists(select 1 from public.app_members where email = $1)", email)
+        )
+    return await _in_members_table(email)
+
+
 async def _verify(token: str, apikey: str | None) -> tuple[str, bool]:
     """(email, is_member) for a Supabase access token. Raises 401 if Supabase does not accept it."""
     key = hashlib.sha256(token.encode()).hexdigest()
@@ -100,7 +116,7 @@ async def _verify(token: str, apikey: str | None) -> tuple[str, bool]:
     email = str(r.json().get("email") or "").lower()
     if not email:
         raise HTTPException(401, "Your sign-in has no email address.")
-    member = email in _team(s) or await _in_members_table(email)
+    member = await is_member(email)
     if len(_tokens) > 500:
         _tokens.clear()
     _tokens[key] = (time.time() + TOKEN_TTL_S, email, member)

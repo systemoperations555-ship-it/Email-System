@@ -5,9 +5,12 @@ with OAuth 2.1 (dynamic client registration and PKCE). The sign-in itself is the
 sends the browser to the website's "Allow Claude" page (#/connect-claude), which a signed-in team member
 approves. Claude then gets a short-lived access token and a refresh token, both signed by this server.
 
-Everything is stateless (signed with itsdangerous), so it works across serverless instances: the client id
-carries its redirect addresses, and codes and tokens carry the person's email. Access tokens last an hour;
-each refresh checks again that the person is still on the team list.
+Client ids, codes and tokens are signed with itsdangerous (key: SESSION_SECRET, required on Vercel). Only
+Claude's own redirect addresses are accepted (claude.ai, claude.com, or localhost for Claude Code). Two
+things are kept in the shared store, so they hold across serverless instances: each sign-in code (it can be
+exchanged once) and each Claude session. A refresh token works once: refreshing replaces it, and presenting
+an old one again disconnects that session. Admins can disconnect a session. Access tokens last an hour; each
+call and each refresh checks that the person is still on the team list.
 
 The tools are the Brain's own (app/brain/tools.py): reads, `remember`, and `propose_action`, which only
 queues an action for the Approval Center. Nothing is sent from here.
@@ -24,13 +27,24 @@ from urllib.parse import urlencode, urlparse
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from itsdangerous import BadSignature, URLSafeTimedSerializer
+from pydantic import BaseModel
 
-from app.auth import User, _in_members_table, _team, require_member
+from app.auth import User, is_member, require_admin, require_member
 from app.brain import tools as brain_tools
+from app.local_data import new_id, now_iso
+from app.logging import get_logger
 from app.paths import ON_VERCEL
 from app.settings import get_settings
+from app.shared_store import MCP_CODES, MCP_SESSIONS, StoreError
 
 router = APIRouter()
+log = get_logger(__name__)
+
+# Where a sign-in may send its code: Claude's own callbacks (claude.ai, claude.com) or this computer.
+REDIRECT_HOSTS = frozenset({"claude.ai", "claude.com"})
+LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1"})
+REVOKED = "revoked"
+UNAVAILABLE = "The team's database can't be reached right now. Try again in a minute."
 
 ACCESS_TTL_S = 3600
 REFRESH_TTL_S = 30 * 24 * 3600
@@ -49,7 +63,9 @@ def _signer(salt: str) -> URLSafeTimedSerializer:
     s = get_settings()
     if s.SESSION_SECRET is not None:
         secret = s.SESSION_SECRET.get_secret_value()
-    else:  # derived from a server-only secret, so every instance signs alike
+    elif ON_VERCEL:  # never sign with something guessable on a public deployment
+        raise HTTPException(503, "The Claude connector needs SESSION_SECRET set on the server.")
+    else:  # a developer's own computer only: DATABASE_URL may be the public default, so this is not secret
         secret = hashlib.sha256(f"mcp-connector|{s.DATABASE_URL}".encode()).hexdigest()
     return URLSafeTimedSerializer(secret, salt=f"mcp-{salt}")
 
@@ -73,10 +89,14 @@ def _oauth_error(error: str, description: str, status: int = 400) -> JSONRespons
 
 
 def _redirect_ok(uri: str) -> bool:
+    """Only Claude's own callbacks (https on claude.ai / claude.com) or this computer (Claude Code)."""
     u = urlparse(uri)
-    if u.scheme == "https" and u.netloc:
-        return True
-    return u.scheme == "http" and (u.hostname or "") in ("localhost", "127.0.0.1")
+    host = (u.hostname or "").lower()
+    if u.username or u.password or u.fragment:
+        return False
+    if host in LOCAL_HOSTS:
+        return u.scheme in ("http", "https")
+    return u.scheme == "https" and host in REDIRECT_HOSTS
 
 
 # ---- Discovery ---------------------------------------------------------------------------------------
@@ -124,7 +144,9 @@ async def register(request: Request) -> JSONResponse:
         return _oauth_error("invalid_client_metadata", "Send the registration as JSON.")
     uris = body.get("redirect_uris") if isinstance(body, dict) else None
     if not isinstance(uris, list) or not uris or not all(isinstance(u, str) and _redirect_ok(u) for u in uris):
-        return _oauth_error("invalid_redirect_uri", "redirect_uris must be https addresses (or http on localhost).")
+        return _oauth_error(
+            "invalid_redirect_uri", "redirect_uris must be Claude's own (https://claude.ai/..., https://claude.com/...) or localhost."
+        )
     name = str(body.get("client_name") or "Claude")[:80]
     client_id = _signer("client").dumps({"r": uris, "n": name})
     return JSONResponse(
@@ -154,6 +176,8 @@ async def authorize(request: Request) -> Response:
         return _oauth_error("invalid_client", "Unknown client. Remove the connector in Claude and add it again.")
     if redirect_uri not in client["r"]:
         return _oauth_error("invalid_request", "redirect_uri was not registered for this client.")
+    if not _redirect_ok(redirect_uri):  # a client registered before the allowlist
+        return _oauth_error("invalid_request", "redirect_uri is not one of Claude's own addresses.")
 
     def fail(error: str, description: str) -> RedirectResponse:
         params = {"error": error, "error_description": description}
@@ -189,58 +213,119 @@ async def describe_request(req: str, user: Annotated[User, Depends(require_membe
     return {"client": data["n"], "redirect_host": urlparse(data["r"]).netloc, "email": user.email}
 
 
+class ApproveIn(BaseModel):
+    req: str
+    allow: bool  # required: a missing or malformed answer is refused (422), never taken as a yes
+
+
 @router.post("/api/mcp/approve")
-async def approve(body: dict[str, Any], user: Annotated[User, Depends(require_member)]) -> dict[str, str]:
-    data = _request(str(body.get("req", "")))
+async def approve(body: ApproveIn, user: Annotated[User, Depends(require_member)]) -> dict[str, str]:
+    data = _request(body.req)
     state = {"state": data["s"]} if data.get("s") else {}
-    if body.get("allow") is False:
+    if not body.allow:
         return {"redirect": _with(data["r"], {"error": "access_denied", **state})}
+    code_id = new_id("code")
+    try:
+        await MCP_CODES.put({"id": code_id, "state": "issued", "email": user.email, "created": now_iso()})
+    except StoreError as exc:
+        raise HTTPException(503, UNAVAILABLE) from exc
     code = _signer("code").dumps(
-        {"e": user.email, "c": data["c"], "r": data["r"], "cc": data["cc"], "n": secrets.token_urlsafe(8)}
+        {"e": user.email, "c": data["c"], "r": data["r"], "cc": data["cc"], "id": code_id, "cn": data.get("n")}
     )
     return {"redirect": _with(data["r"], {"code": code, **state})}
 
 
-async def _is_member(email: str) -> bool:
-    return email in _team(get_settings()) or await _in_members_table(email)
-
-
-def _tokens(email: str) -> dict[str, Any]:
+def _tokens(email: str, session: str, nonce: str) -> dict[str, Any]:
     return {
-        "access_token": _signer("access").dumps({"e": email}),
+        "access_token": _signer("access").dumps({"e": email, "s": session}),
         "token_type": "Bearer",
         "expires_in": ACCESS_TTL_S,
-        "refresh_token": _signer("refresh").dumps({"e": email, "n": secrets.token_urlsafe(8)}),
+        "refresh_token": _signer("refresh").dumps({"e": email, "s": session, "n": nonce}),
         "scope": "brain",
     }
+
+
+async def _exchange_code(form: Any) -> JSONResponse:
+    data = _load("code", str(form.get("code", "")), CODE_TTL_S)
+    if not isinstance(data, dict) or "id" not in data:
+        return _oauth_error("invalid_grant", "The code is wrong or has expired.")
+    if form.get("redirect_uri") != data["r"]:
+        return _oauth_error("invalid_grant", "redirect_uri is missing or does not match.")
+    if form.get("client_id") != data["c"]:
+        return _oauth_error("invalid_grant", "client_id is missing or does not match.")
+    verifier = str(form.get("code_verifier", ""))
+    digest = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    if not verifier or not secrets.compare_digest(digest, data["cc"]):
+        return _oauth_error("invalid_grant", "PKCE check failed.")
+    if await MCP_CODES.claim(data["id"], "state", "issued", "used") is None:
+        return _oauth_error("invalid_grant", "This code has already been used.")
+    session, nonce = new_id("ses"), secrets.token_urlsafe(24)
+    await MCP_SESSIONS.put(
+        {"id": session, "email": data["e"], "client": data.get("cn") or "Claude", "current": nonce, "created": now_iso()}
+    )
+    return JSONResponse(_tokens(data["e"], session, nonce), headers={"Cache-Control": "no-store"})
+
+
+async def _refresh(form: Any) -> JSONResponse:
+    data = _load("refresh", str(form.get("refresh_token", "")), REFRESH_TTL_S)
+    if not isinstance(data, dict) or "s" not in data:
+        return _oauth_error("invalid_grant", "Sign in again from Claude.")
+    if not await is_member(data["e"], strict=True):
+        return _oauth_error("invalid_grant", f"{data['e']} is no longer on the team list.")
+    nonce = secrets.token_urlsafe(24)
+    if await MCP_SESSIONS.claim(data["s"], "current", data["n"], nonce) is None:
+        row = await MCP_SESSIONS.get(data["s"])
+        if row and row.get("current") != REVOKED:  # an old refresh token came back: it may have been stolen
+            row["current"] = REVOKED
+            row["revoked"], row["revoked_by"] = now_iso(), "reused refresh token"
+            await MCP_SESSIONS.put(row)
+            log.warning("mcp_refresh_reused", session=data["s"], email=data["e"])
+        return _oauth_error("invalid_grant", "This Claude session was disconnected. Sign in again from Claude.")
+    return JSONResponse(_tokens(data["e"], data["s"], nonce), headers={"Cache-Control": "no-store"})
 
 
 @router.post("/api/mcp/token")
 async def token(request: Request) -> JSONResponse:
     form = await request.form()
     grant = form.get("grant_type")
-    headers = {"Cache-Control": "no-store"}
-    if grant == "authorization_code":
-        data = _load("code", str(form.get("code", "")), CODE_TTL_S)
-        if not isinstance(data, dict):
-            return _oauth_error("invalid_grant", "The code is wrong or has expired.")
-        if form.get("redirect_uri") and form.get("redirect_uri") != data["r"]:
-            return _oauth_error("invalid_grant", "redirect_uri does not match.")
-        if form.get("client_id") and form.get("client_id") != data["c"]:
-            return _oauth_error("invalid_grant", "client_id does not match.")
-        verifier = str(form.get("code_verifier", ""))
-        digest = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-        if not verifier or not secrets.compare_digest(digest, data["cc"]):
-            return _oauth_error("invalid_grant", "PKCE check failed.")
-        return JSONResponse(_tokens(data["e"]), headers=headers)
-    if grant == "refresh_token":
-        data = _load("refresh", str(form.get("refresh_token", "")), REFRESH_TTL_S)
-        if not isinstance(data, dict):
-            return _oauth_error("invalid_grant", "Sign in again from Claude.")
-        if not await _is_member(data["e"]):
-            return _oauth_error("invalid_grant", f"{data['e']} is no longer on the team list.")
-        return JSONResponse(_tokens(data["e"]), headers=headers)
+    try:
+        if grant == "authorization_code":
+            return await _exchange_code(form)
+        if grant == "refresh_token":
+            return await _refresh(form)
+    except StoreError:
+        log.exception("mcp_token_store_error")
+        return _oauth_error("temporarily_unavailable", UNAVAILABLE, status=503)
     return _oauth_error("unsupported_grant_type", "Use authorization_code or refresh_token.")
+
+
+# ---- Sessions (admins can see and disconnect them) ----------------------------------------------------------
+
+
+@router.get("/api/mcp/sessions", dependencies=[Depends(require_admin)])
+async def list_sessions() -> list[dict[str, Any]]:
+    rows = await MCP_SESSIONS.list()
+    return [
+        {
+            "id": r["id"],
+            "email": r.get("email"),
+            "client": r.get("client"),
+            "created": r.get("created"),
+            "active": r.get("current") != REVOKED,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/api/mcp/sessions/{session_id}/revoke")
+async def revoke_session(session_id: str, user: Annotated[User, Depends(require_admin)]) -> dict[str, Any]:
+    row = await MCP_SESSIONS.get(session_id)
+    if row is None:
+        raise HTTPException(404, "No such Claude session.")
+    row["current"] = REVOKED
+    row["revoked"], row["revoked_by"] = now_iso(), user.email
+    await MCP_SESSIONS.put(row)
+    return {"id": session_id, "active": False}
 
 
 # ---- MCP (streamable HTTP, stateless, JSON answers) ---------------------------------------------------------
@@ -288,7 +373,11 @@ async def _answer(msg: dict[str, Any]) -> dict[str, Any] | None:
         tool = next((t for t in brain_tools.build_tools() if t.name == params.get("name")), None)
         if tool is None:
             return _rpc_error(id_, -32602, f"Unknown tool: {params.get('name')}")
-        out = await tool.handler(params.get("arguments") or {})
+        try:
+            out = await tool.handler(params.get("arguments") or {})
+        except Exception as exc:  # one failing tool must still get a JSON-RPC answer (and not sink a batch)
+            log.exception("mcp_tool_failed", tool=tool.name, error=type(exc).__name__)
+            out = {"content": [{"type": "text", "text": f"{tool.name} failed on the server. Try again."}], "is_error": True}
         return {
             "jsonrpc": "2.0",
             "id": id_,
@@ -303,10 +392,18 @@ async def mcp(request: Request) -> Response:
     if header[:7].lower() != "bearer ":
         return _unauthorized(request, "Sign in from Claude.")
     data = _load("access", header[7:].strip(), ACCESS_TTL_S)
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or "s" not in data:
         return _unauthorized(request, "The access token is wrong or has expired.")
-    if not await _is_member(data["e"]):
+    try:
+        member = await is_member(data["e"], strict=True)
+        session = await MCP_SESSIONS.get(data["s"])
+    except StoreError:
+        log.exception("mcp_store_error")
+        return JSONResponse({"error": "temporarily_unavailable", "error_description": UNAVAILABLE}, status_code=503)
+    if not member:
         return JSONResponse({"error": "forbidden", "error_description": "Not on the team list."}, status_code=403)
+    if session is None or session.get("current") == REVOKED:
+        return _unauthorized(request, "This Claude session was disconnected. Sign in again from Claude.")
     try:
         body = await request.json()
     except ValueError:

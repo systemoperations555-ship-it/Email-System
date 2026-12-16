@@ -14,8 +14,11 @@ from pydantic import BaseModel, Field, ValidationError
 from app.brain.store import record_activity
 from app.connectors import ConnectorError, google, instantly, slack
 from app.local_data import new_id, now_iso
+from app.logging import get_logger
 from app.settings import get_settings
-from app.shared_store import AGENT_SETTINGS, APPROVALS
+from app.shared_store import AGENT_SETTINGS, APPROVALS, StoreError
+
+log = get_logger(__name__)
 
 Status = Literal["pending", "running", "done", "failed", "rejected"]
 
@@ -85,6 +88,8 @@ class ApprovalError(ValueError):
 
 
 # The Reply Agent's replies can go out on their own when an admin picks "Auto response" (Agent Setup).
+# Only proposals made with proposed_by=REPLY_AGENT qualify. The Reply Agent is not built yet (planned, M6), so
+# nothing does that today and every reply still waits. It must be set by server code, never from tool arguments.
 REPLY_AGENT = "reply_agent"
 REPLY_KINDS = frozenset({"instantly_reply"})
 REPLY_MODES = ("manual", "auto")
@@ -95,6 +100,15 @@ async def reply_mode() -> str:
     row = await AGENT_SETTINGS.get(REPLY_AGENT)
     mode = (row or {}).get("reply_mode")
     return mode if mode in REPLY_MODES else "manual"
+
+
+async def _reply_mode_or_manual() -> str:
+    """reply_mode(), but if the setting can't be read the action is already saved, so leave it for a person."""
+    try:
+        return await reply_mode()
+    except StoreError:
+        log.warning("reply_mode_unreadable")
+        return "manual"
 
 
 async def set_reply_mode(mode: str, by: str) -> dict[str, Any]:
@@ -133,7 +147,7 @@ async def propose(
         "result": None,
     }
     row = await APPROVALS.put(row)
-    if proposed_by == REPLY_AGENT and kind in REPLY_KINDS and await reply_mode() == "auto":
+    if proposed_by == REPLY_AGENT and kind in REPLY_KINDS and await _reply_mode_or_manual() == "auto":
         if not get_settings().OUTBOUND_SEND_ENABLED:
             row["note"] = "Auto response is on, but sending is switched off, so this waits for a person."
             return await APPROVALS.put(row)

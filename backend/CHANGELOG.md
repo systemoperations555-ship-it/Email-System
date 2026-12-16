@@ -1,5 +1,21 @@
 # Changelog
 
+## Claude connector hardening, review fixes (2026-12-16)
+
+- Sign-in redirects must be Claude's own (https on claude.ai / claude.com) or localhost, checked at register
+  and at authorize. The Allow page leads with where access goes, not the name the client gave itself.
+- A sign-in code works once (`mcp_codes` collection). The token request must send the same `redirect_uri` and
+  `client_id`. Allow must answer `allow: true|false`; anything else is refused.
+- Each Claude sign-in is a session (`mcp_sessions`). Refresh tokens rotate; presenting an old one disconnects
+  the session. Admins see and disconnect sessions (GET `/api/mcp/sessions`, POST `.../{id}/revoke`, and a list
+  in Integrations -> Claude). Connections made before this change must sign in again once.
+- On Vercel the connector refuses to sign anything without SESSION_SECRET (no DATABASE_URL-derived key).
+- A database outage answers 503 `temporarily_unavailable` instead of "not on the team list", so Claude retries
+  rather than dropping the sign-in. A tool that crashes still gets a JSON-RPC answer.
+- `propose_action` reports what actually happened (waiting, sent, or failed). If the reply setting can't be
+  read, the reply waits for a person.
+- Auto response: the copy now says the Reply Agent isn't built yet, so replies still wait for now.
+
 ## Reply Agent: manual approval or auto response (2026-12-15)
 
 - Agent Setup -> Reply Agent -> Overview has "How replies go out": Manual approval (default; every reply waits

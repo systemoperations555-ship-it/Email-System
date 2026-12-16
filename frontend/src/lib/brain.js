@@ -12,7 +12,7 @@ import { supabaseAuth, supabaseDb } from "./supabaseStore.js";
 
 export const BASE = import.meta.env.VITE_API_URL ?? "";
 
-async function call(path, { method = "GET", body } = {}) {
+export async function call(path, { method = "GET", body } = {}) {
   let r;
   try {
     r = await fetch(`${BASE}${path}`, {

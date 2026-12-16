@@ -9,14 +9,7 @@
 import React from "react";
 import { useSearchParams } from "react-router-dom";
 import { ShieldCheck as ShieldCheckIcon } from "lucide-react";
-import { BASE } from "../../lib/brain.js";
-
-async function call(path, init) {
-  const r = await fetch(`${BASE}${path}`, init);
-  const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(body.detail || `Request failed (${r.status})`);
-  return body;
-}
+import { call } from "../../lib/brain.js";
 
 export function ConnectClaudePage() {
   const [params] = useSearchParams();
@@ -36,11 +29,7 @@ export function ConnectClaudePage() {
   async function answer(allow) {
     setBusy(true);
     try {
-      const { redirect } = await call("/api/mcp/approve", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ req, allow }),
-      });
+      const { redirect } = await call("/api/mcp/approve", { method: "POST", body: { req, allow } });
       window.location.assign(redirect);
     } catch (e) {
       setError(e.message);
@@ -62,15 +51,25 @@ export function ConnectClaudePage() {
         {info && (
           <>
             <p className="text-sm leading-relaxed text-ink">
-              <strong>{info.client}</strong> wants to use the F&amp;F Cold Email System as <strong>{info.email}</strong>.
+              A Claude connector wants to use the F&amp;F Cold Email System as <strong>{info.email}</strong>.
             </p>
+            <div className="rounded-[11px] border border-line px-3 py-2.5 text-sm">
+              <span className="text-sub">Access goes to </span>
+              <strong className="font-mono text-ink">{info.redirect_host}</strong>
+              <span className="mt-0.5 block text-xs text-sub">
+                Only allow this if you just added the connector in Claude yourself. The connector calls itself “{info.client}”.
+              </span>
+            </div>
             <ul className="list-disc space-y-1 pl-5 text-sm leading-relaxed text-sub">
               <li>It can read campaigns, replies, leads, events, connected Google and Slack data, and the team's memory.</li>
               <li>It can save notes to the team's memory.</li>
               <li>Anything that sends, posts or changes something only goes to the Approval Center, where a person approves it.</li>
               <li>Claude's usage counts against your Claude plan, not this system's API key.</li>
             </ul>
-            <p className="text-xs text-sub">After you allow it, you go back to {info.redirect_host}. You can remove the connector in Claude at any time.</p>
+            <p className="text-xs text-sub">
+              After you allow it, you go back to {info.redirect_host}. Remove the connector in Claude at any time; an admin
+              can also disconnect it under Settings → Integrations → Claude.
+            </p>
             <div className="flex justify-end gap-2">
               <button type="button" className="btn" disabled={busy} onClick={() => answer(false)}>Cancel</button>
               <button type="button" className="btn-primary" disabled={busy} onClick={() => answer(true)}>

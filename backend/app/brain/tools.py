@@ -15,6 +15,7 @@ from typing import Any
 from app.ai.claude import Tool
 from app.brain import approvals, store
 from app.connectors import ConnectorError, google, instantly, luma, slack
+from app.shared_store import StoreError
 
 MAX_RESULT_CHARS = 15000
 
@@ -99,6 +100,8 @@ def _guard(fn: Handler) -> Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
             return _err(str(exc))
         except (ValueError, KeyError) as exc:
             return _err(f"Could not do that: {exc}")
+        except StoreError:
+            return _err("The team's database can't be reached right now. Try again in a minute.")
 
     return run
 
@@ -300,7 +303,17 @@ def build_tools() -> list[Tool]:
             row = await approvals.propose(a["kind"], a.get("params") or {}, a.get("reason", ""))
         except approvals.ApprovalError as exc:
             raise ValueError(str(exc)) from exc
-        return {"queued": row["id"], "status": "waiting for approval in the Approval Center"}
+        outcome = {
+            "pending": "waiting for approval in the Approval Center",
+            "done": "sent without waiting (auto response is on)",
+            "failed": "tried to send without waiting (auto response is on), but it failed",
+        }
+        out = {"queued": row["id"], "status": outcome.get(row["status"], row["status"])}
+        if row.get("note"):
+            out["note"] = row["note"]
+        if row["status"] in ("done", "failed") and row.get("result"):
+            out["result"] = row["result"]
+        return out
 
     @add(
         "list_approvals",

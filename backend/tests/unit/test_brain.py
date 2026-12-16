@@ -199,6 +199,56 @@ def test_reply_agent_mode_manual_or_auto(client: TestClient, monkeypatch: pytest
     assert brain["status"] == "pending" and sent == ["e1"]
 
 
+def test_auto_response_only_covers_replies_and_reports_failures(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    activated: list[str] = []
+
+    async def fake_activate(cid: str) -> dict:
+        activated.append(cid)
+        return {}
+
+    async def broken_reply(account: str, uuid: str, subject: str, body: str) -> dict:
+        raise ConnectorError("Instantly said no.")
+
+    monkeypatch.setattr(instantly, "activate_campaign", fake_activate)
+    monkeypatch.setattr(instantly, "reply_to_email", broken_reply)
+    monkeypatch.setenv("OUTBOUND_SEND_ENABLED", "true")
+    get_settings.cache_clear()
+    assert client.put("/api/agents/reply_agent/settings", json={"reply_mode": "auto"}).status_code == 200
+    assert client.get("/api/agents/reply_agent/settings").json()["reply_mode"] == "auto"
+    # Anything but a reply waits for a person, even from the Reply Agent.
+    other = asyncio.run(
+        approvals.propose("instantly_activate_campaign", {"campaign_id": "c9"}, "Go.", proposed_by="reply_agent")
+    )
+    assert other["status"] == "pending" and activated == []
+    failed = asyncio.run(approvals.propose("instantly_reply", REPLY, "Asked.", proposed_by="reply_agent"))
+    assert failed["status"] == "failed" and "Instantly said no." in failed["result"]
+    # Back to manual: replies wait again.
+    client.put("/api/agents/reply_agent/settings", json={"reply_mode": "manual"})
+    again = asyncio.run(approvals.propose("instantly_reply", REPLY, "Asked.", proposed_by="reply_agent"))
+    assert again["status"] == "pending"
+
+
+def test_auto_response_stays_manual_if_the_setting_cannot_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def unreadable() -> str:
+        raise approvals.StoreError("Shared storage (Supabase) failed: TimeoutError")
+
+    monkeypatch.setattr(approvals, "reply_mode", unreadable)
+    row = asyncio.run(approvals.propose("instantly_reply", REPLY, "Asked.", proposed_by="reply_agent"))
+    assert row["status"] == "pending"
+
+
+async def test_propose_action_reports_what_really_happened(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def sent_and_failed(kind: str, params: dict, reason: str) -> dict:
+        return {"id": "act_1", "status": "failed", "result": "Instantly said no."}
+
+    monkeypatch.setattr(approvals, "propose", sent_and_failed)
+    out = await _call_tool("propose_action", {"kind": "instantly_reply", "params": REPLY, "reason": "x"})
+    text = out["content"][0]["text"]
+    assert "failed" in text and "Instantly said no." in text and "waiting for approval" not in text
+
+
 def test_only_admins_change_the_reply_mode(team: TestClient) -> None:
     assert team.get("/api/agents/reply_agent/settings", headers=_as("member")).status_code == 200
     assert team.put("/api/agents/reply_agent/settings", json={"reply_mode": "auto"}, headers=_as("member")).status_code == 403

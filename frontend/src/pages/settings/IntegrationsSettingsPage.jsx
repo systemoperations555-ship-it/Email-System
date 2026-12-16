@@ -26,7 +26,7 @@ import {
 import { Link } from "react-router-dom";
 import { Badge, ConfirmDialog, Drawer, PageHeader } from "../../components/ui.jsx";
 import { supabaseDb } from "../../lib/supabaseStore.js";
-import { connectGoogle, disconnectGoogle, removeKey, saveKey, useBackend } from "../../lib/brain.js";
+import { call, connectGoogle, disconnectGoogle, removeKey, saveKey, useBackend } from "../../lib/brain.js";
 
 const BASE = import.meta.env.VITE_API_URL ?? "";
 
@@ -411,6 +411,35 @@ function GooglePanel({ s, status, google, keys, offline, onChange }) {
 
 /* ---------------------------------------------------------------- Claude */
 
+/* Claude chats signed in through the connector (admins only: others get a 403 and see nothing here). */
+function ClaudeSessions({ version }) {
+  const sessions = useBackend(`/api/mcp/sessions?v=${version}`, null);
+  const [busy, setBusy] = React.useState("");
+  const [error, setError] = React.useState("");
+  const active = Array.isArray(sessions.data) ? sessions.data.filter((x) => x.active) : [];
+  if (!active.length) return null;
+  const disconnect = async (id) => {
+    setBusy(id); setError("");
+    try { await call(`/api/mcp/sessions/${encodeURIComponent(id)}/revoke`, { method: "POST" }); sessions.reload(); }
+    catch (e) { setError(e.message); }
+    setBusy("");
+  };
+  return (
+    <div className="flex flex-col gap-1.5 border-t border-line pt-2">
+      <span className="text-[12px] font-medium text-ink">Connected Claude sessions</span>
+      {active.map((x) => (
+        <div key={x.id} className="flex items-center justify-between gap-2">
+          <span className="truncate">{x.email} · {x.client} · since {String(x.created || "").slice(0, 10)}</span>
+          <button type="button" className="shrink-0 text-[12px] text-danger hover:underline disabled:opacity-60" disabled={busy === x.id} onClick={() => disconnect(x.id)}>
+            {busy === x.id ? "Disconnecting…" : "Disconnect"}
+          </button>
+        </div>
+      ))}
+      {error && <span className="text-danger">{error}</span>}
+    </div>
+  );
+}
+
 function ClaudePanel({ s, status, keys, offline, onChange, version }) {
   const ai = useBackend(`/api/ai/status?v=${version}`, null);
   const model = ai.data?.model;
@@ -455,6 +484,7 @@ function ClaudePanel({ s, status, keys, offline, onChange, version }) {
           agents on this website still need an API key.
         </span>
         <div><CopyChip text={`${window.location.origin}/api/mcp`} /></div>
+        <ClaudeSessions version={version} />
       </div>
       </div>
 

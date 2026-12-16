@@ -79,7 +79,7 @@ function Block({ icon: Icon, title, hint, children }) {
 
 const REPLY_MODES = [
   { id: "manual", label: "Manual approval", text: "Every reply the agent writes waits in the Approval Center until a person approves it." },
-  { id: "auto", label: "Auto response", text: "Replies are sent as soon as the agent writes them, without waiting for a person." },
+  { id: "auto", label: "Auto response", text: "Replies will be sent as soon as the agent writes them, without waiting for a person. The Reply Agent isn't built yet, so for now replies still wait." },
 ];
 
 /* Reply Agent only: does a person approve each reply, or does it go out on its own? (PUT needs an admin.) */
