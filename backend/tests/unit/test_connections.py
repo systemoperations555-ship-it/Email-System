@@ -121,6 +121,29 @@ DAILY = [
 ]
 
 
+EMAILS = [
+    {
+        "id": "e1",
+        "timestamp_email": "2026-12-17T16:29:04.000Z",
+        "subject": "Automatic reply: visitors",
+        "from_address_email": "ooo@lead.com",
+        "campaign_id": "c1",
+        "body": {"text": "\n\n", "html": "<html><style>p{}</style><p>I am away &amp; back Monday</p></html>"},
+        "is_unread": 0,
+    },
+    {
+        "id": "e2",
+        "timestamp_email": "2026-12-17T18:00:00.000Z",
+        "subject": "Re: Jan 27 dinner",
+        "from_address_email": "founder@acme.com",
+        "campaign_id": "c1",
+        "body": {"text": "Yes,   I'd love to come.\nSend the link."},
+        "is_unread": 1,
+    },
+    {"subject": "no id, skipped"},
+]
+
+
 @pytest.fixture
 def overview(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     from app.api import connections
@@ -140,6 +163,10 @@ def overview(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         calls["analytics"] += 1
         return ANALYTICS
 
+    async def emails(**kw: Any) -> Any:
+        calls["emails"] = kw
+        return {"items": EMAILS}
+
     async def daily(**kw: Any) -> Any:
         calls["daily"].append(kw)
         return {"result": DAILY}
@@ -147,6 +174,7 @@ def overview(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(instantly, "list_campaigns", listed)
     monkeypatch.setattr(instantly, "campaign_analytics", analytics)
     monkeypatch.setattr(instantly, "daily_analytics", daily)
+    monkeypatch.setattr(instantly, "list_emails", emails)
     return calls
 
 
@@ -233,3 +261,31 @@ async def test_daily_analytics_calls_the_daily_endpoint(monkeypatch: pytest.Monk
     await instantly.daily_analytics(start_date="2026-12-01", end_date="2026-12-17")
     assert seen[0].url.path.endswith("/campaigns/analytics/daily")
     assert seen[0].url.params["start_date"] == "2026-12-01" and "campaign_id" not in seen[0].url.params
+
+
+def test_overview_includes_newest_replies(monkeypatch: pytest.MonkeyPatch, overview: dict[str, Any]) -> None:
+    body = _client(monkeypatch, INSTANTLY_API_KEY=SECRET).get("/api/connections/instantly/overview").json()
+    assert overview["emails"]["received_only"] is True
+    replies = body["replies"]
+    assert [r["id"] for r in replies] == ["e2", "e1"]  # newest first, rows without an id dropped
+    assert replies[0]["preview"] == "Yes, I'd love to come. Send the link."
+    assert (
+        replies[0]["campaign_name"] == "lookalike 1"
+        and replies[0]["unread"] is True
+        and replies[0]["auto"] is False
+    )
+    assert replies[1]["auto"] is True and replies[1]["preview"] == "I am away & back Monday"
+    assert body["replies_error"] is None
+
+
+def test_numbers_still_show_when_replies_fail(
+    monkeypatch: pytest.MonkeyPatch, overview: dict[str, Any]
+) -> None:
+    async def broken(**_: Any) -> Any:
+        raise ConnectorError("Instantly answered 403: no access to emails")
+
+    monkeypatch.setattr(instantly, "list_emails", broken)
+    r = _client(monkeypatch, INSTANTLY_API_KEY=SECRET).get("/api/connections/instantly/overview")
+    assert r.status_code == 200
+    assert r.json()["replies"] == [] and "403" in r.json()["replies_error"]
+    assert r.json()["campaigns"]

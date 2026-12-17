@@ -39,6 +39,17 @@ const VIEWS = [
 const pct = (n, d, digits = 1) => (d ? `${(n / d * 100).toFixed(digits)}%` : "—");
 const fmt = (n) => (n ?? 0).toLocaleString();
 const shortName = (name) => (name.length > 22 ? `${name.slice(0, 21)}…` : name);
+/** "5 min ago", "3 h ago", "2 d ago" for an ISO time; the date for older ones. */
+function ago(iso) {
+  const t = Date.parse(iso ?? "");
+  if (Number.isNaN(t)) return "";
+  const min = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (min < 60) return min <= 1 ? "just now" : `${min} min ago`;
+  if (min < 1440) return `${Math.round(min / 60)} h ago`;
+  if (min < 10080) return `${Math.round(min / 1440)} d ago`;
+  return new Date(t).toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
 const isFollowUpDue = (e, t = Date.now()) => e.status !== "completed" && (new Date(e.nextAt).getTime() <= t + 86400000 || e.status === "needs_attention");
 
 function totals(rows) {
@@ -197,7 +208,7 @@ function HomePage() {
 
         <Section
           title="Key metrics"
-          sub={updated ? <>Instantly cold email, all time · updated {updated} · <button type="button" className="text-accent font-medium" onClick={live.reload} disabled={live.state === "loading"}>{live.state === "loading" ? "Refreshing…" : "Refresh"}</button></> : "Instantly cold email"}
+          sub={updated ? <>Instantly cold email, all time · updated {updated}, refreshes by itself · <button type="button" className="text-accent font-medium" onClick={live.reload} disabled={live.state === "loading"}>{live.state === "loading" ? "Refreshing…" : "Refresh"}</button></> : "Instantly cold email"}
           action={<Link to="/analytics" className="text-[13px] text-accent font-medium inline-flex items-center gap-1">Full analytics <ArrowRightIcon size={14} /></Link>}
         >
           <MetricGrid cols={5}>
@@ -258,6 +269,31 @@ function HomePage() {
                 <EmptyState icon={SendIcon} title="No active campaigns">Create a campaign to get started.</EmptyState>
               )}
             </Panel>
+            {live.state === "live" ? (
+            <Panel title="Latest replies" sub="Newest first, from your Instantly inbox. Updates by itself every 2 minutes." flush>
+              {live.repliesError && <p className="px-5 pt-3 text-[12px] text-danger" role="alert">Couldn't load replies: {live.repliesError}</p>}
+              {!live.replies.length && !live.repliesError && <EmptyState icon={InboxIcon} title="No replies yet">New replies in Instantly show up here.</EmptyState>}
+              <ul className="divide-y divide-line">
+                {live.replies.slice(0, 8).map((r) => (
+                  <li key={r.id} className="flex items-start gap-3 px-5 py-3">
+                    <span className={`h-8 w-8 rounded-[9px] flex items-center justify-center shrink-0 ${r.auto ? "bg-muted text-sub" : "bg-accent/10 text-accent"}`}><InboxIcon size={15} /></span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center justify-between gap-3">
+                        <span className={`text-[14px] truncate ${r.unread ? "font-semibold text-ink" : "font-medium text-ink"}`} title={r.from}>{r.from}</span>
+                        <span className="text-[12px] text-sub shrink-0" title={r.receivedAt ?? ""}>{ago(r.receivedAt)}</span>
+                      </span>
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        {r.auto && <Badge tone="neutral">Auto-reply</Badge>}
+                        <span className="text-[12.5px] text-ink truncate" title={r.subject}>{r.subject}</span>
+                      </span>
+                      {r.preview && <span className="block text-[12px] text-sub line-clamp-2" title={r.preview}>{r.preview}</span>}
+                      {r.campaign && <span className="block text-[11.5px] text-sub mt-0.5 truncate">{r.campaign}</span>}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Panel>
+            ) : (
             <Panel title="Latest replies" sub="Newest first, classified by intent" action={<Link to="/outreach/inbox" className="text-[12px] text-accent font-medium inline-flex items-center gap-1">Open inbox <ArrowRightIcon size={12} /></Link>} flush>
               {!CONVERSATIONS.some((c) => !c.archived && !c.noReply) && <EmptyState icon={InboxIcon} title="No replies yet">Replies appear here once Instantly is connected.</EmptyState>}
               <ul className="divide-y divide-line">
@@ -277,6 +313,7 @@ function HomePage() {
                 ))}
               </ul>
             </Panel>
+            )}
           </div>
         </Section>
 

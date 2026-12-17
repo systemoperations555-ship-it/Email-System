@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html
+import re
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -77,12 +79,26 @@ class DayStats(BaseModel):
     clicks: int = 0
 
 
+class Reply(BaseModel):
+    id: str
+    from_email: str | None = None
+    subject: str | None = None
+    preview: str = ""
+    campaign_id: str | None = None
+    campaign_name: str | None = None
+    received_at: str | None = None
+    unread: bool = False
+    auto: bool = False
+
+
 class Overview(BaseModel):
     start: str
     end: str
     fetched_at: float
     campaigns: list[CampaignStats]
     daily: list[DayStats]
+    replies: list[Reply] = []
+    replies_error: str | None = None
 
 
 class TestOut(BaseModel):
@@ -128,7 +144,10 @@ async def instantly_campaigns() -> list[Campaign]:
     return sorted(rows, key=lambda c: c.name.lower())
 
 
-OVERVIEW_TTL_S = 300.0
+OVERVIEW_TTL_S = 60.0  # short, so the dashboard follows Instantly closely
+REPLIES_SHOWN = 20
+_AUTO_SUBJECT = re.compile(r"^\s*(automatic reply|auto[- ]?reply|autoreply|out of (the )?office|ooo\b)", re.I)
+_TAGS = re.compile(r"<(script|style)[^>]*>.*?</\1>|<[^>]+>", re.I | re.S)
 _overview_cache: dict[str, tuple[float, Overview]] = {}
 
 
@@ -197,9 +216,49 @@ def _day_stats(daily: Any, start: str, end: str) -> list[DayStats]:
     return [days[d] for d in sorted(days)]
 
 
+def _replies(data: Any, names: dict[str, str]) -> list[Reply]:
+    """The newest received emails, newest first, as short previews (no full bodies)."""
+    out: list[Reply] = []
+    for r in _rows(data):
+        rid = str(r.get("id") or "")
+        if not rid:
+            continue
+        body = r.get("body") if isinstance(r.get("body"), dict) else {}
+        text = str(r.get("content_preview") or body.get("text") or "").strip()
+        if not text and isinstance(body.get("html"), str):
+            text = html.unescape(_TAGS.sub(" ", body["html"]))
+        subject = str(r.get("subject") or "")
+        cid = str(r.get("campaign_id") or "") or None
+        out.append(
+            Reply(
+                id=rid,
+                from_email=str(r.get("from_address_email") or "") or None,
+                subject=subject or None,
+                preview=" ".join(str(text).split())[:240],
+                campaign_id=cid,
+                campaign_name=names.get(cid or ""),
+                received_at=str(r.get("timestamp_email") or r.get("timestamp_created") or "") or None,
+                unread=bool(r.get("is_unread")),
+                auto=bool(_AUTO_SUBJECT.match(subject)),
+            )
+        )
+    out.sort(key=lambda x: x.received_at or "", reverse=True)
+    return out[:REPLIES_SHOWN]
+
+
+async def _latest_emails() -> tuple[Any, str | None]:
+    """Received emails, or the reason they could not be read (the numbers still show without them)."""
+    try:
+        return await instantly.list_emails(received_only=True, limit=REPLIES_SHOWN), None
+    except ConnectorError as exc:
+        return [], str(exc)
+
+
 @router.get("/instantly/overview")
 async def instantly_overview(days: int = Query(360, ge=1, le=730), refresh: bool = False) -> Overview:
-    """All-time numbers per campaign plus a per-day series for the last N days. Only reads Instantly."""
+    """All-time numbers per campaign, a per-day series for the last N days and the newest replies.
+
+    Only reads Instantly."""
     key = get_settings().INSTANTLY_API_KEY
     if key is None:
         raise HTTPException(409, "Instantly is not connected. Add its API key on the Integrations page.")
@@ -210,19 +269,23 @@ async def instantly_overview(days: int = Query(360, ge=1, le=730), refresh: bool
     end = datetime.now(UTC).date()
     start = end - timedelta(days=days - 1)
     try:
-        listed, analytics, daily = await asyncio.gather(
+        listed, analytics, daily, (emails, emails_error) = await asyncio.gather(
             _all_campaigns(),
             instantly.campaign_analytics(),
             instantly.daily_analytics(start_date=start.isoformat(), end_date=end.isoformat()),
+            _latest_emails(),
         )
     except ConnectorError as exc:
         raise HTTPException(502, str(exc)) from exc
+    campaigns = _campaign_stats(listed, analytics)
     out = Overview(
         start=start.isoformat(),
         end=end.isoformat(),
         fetched_at=time.time(),
-        campaigns=_campaign_stats(listed, analytics),
+        campaigns=campaigns,
         daily=_day_stats(daily, start.isoformat(), end.isoformat()),
+        replies=_replies(emails, {c.id: c.name for c in campaigns}),
+        replies_error=emails_error,
     )
     if len(_overview_cache) > 20:
         _overview_cache.clear()

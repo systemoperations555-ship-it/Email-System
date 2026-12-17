@@ -7,6 +7,10 @@
   only switch their source.
 
   state: "loading" | "live" | "off" (Instantly not connected) | "offline" (backend or Instantly unreachable).
+
+  Stays current on its own: while a page using it is open and visible, it asks again every POLL_MS (the backend
+  answers from Instantly at most once a minute), and again when the tab comes back into view. Instantly has no
+  push for metrics, so this is how a change in Instantly reaches the page.
 */
 import React from "react";
 import { BASE } from "./brain.js";
@@ -15,7 +19,8 @@ export const OVERVIEW_PATH = "/api/connections/instantly/overview";
 export const INSTANTLY_CHANGE_EVENT = "instantly-live-change";
 const CHANGE_EVENT = INSTANTLY_CHANGE_EVENT;
 
-const store = { state: "loading", error: null, campaigns: [], days: [], fetchedAt: null, start: null, end: null };
+export const POLL_MS = 120000;
+const store = { state: "loading", error: null, campaigns: [], days: [], replies: [], repliesError: null, fetchedAt: null, start: null, end: null };
 let inflight = null;
 
 function publish(patch) {
@@ -61,22 +66,44 @@ export function toDay(d) {
   };
 }
 
-/** Load (or with force, reload) the overview. Safe to call from many places: one request at a time. */
-export function loadInstantly(force = false) {
+/** A received email from the backend, for the Latest replies list. */
+export function toReply(r) {
+  return {
+    id: String(r.id),
+    from: r.from_email ? String(r.from_email) : "Unknown sender",
+    subject: r.subject ? String(r.subject) : "(no subject)",
+    preview: String(r.preview ?? ""),
+    campaign: r.campaign_name ? String(r.campaign_name) : null,
+    receivedAt: r.received_at ? String(r.received_at) : null,
+    unread: !!r.unread,
+    auto: !!r.auto,
+  };
+}
+
+/**
+ * Load the overview. Safe to call from many places: one request at a time.
+ * mode "auto": only if not loaded yet. "poll": fetch again quietly (keeps showing the current numbers, and keeps
+ * them if the fetch fails). "force": the Refresh link, which also asks the backend to skip its one-minute cache.
+ */
+export function loadInstantly(mode = "auto") {
+  const force = mode === true || mode === "force";
+  const poll = mode === "poll";
   if (inflight) return inflight;
-  if (!force && store.fetchedAt && store.state === "live") return Promise.resolve(store);
+  if (!force && !poll && store.fetchedAt && store.state === "live") return Promise.resolve(store);
   if (force) publish({ state: "loading", error: null });
   inflight = (async () => {
     let r;
     try {
       r = await fetch(`${BASE}${OVERVIEW_PATH}${force ? "?refresh=true" : ""}`);
     } catch {
-      publish({ state: "offline", error: "The backend can't be reached." });
+      if (!(poll && store.state === "live")) publish({ state: "offline", error: "The backend can't be reached." });
       return store;
     }
     const data = await r.json().catch(() => ({}));
     if (r.status === 409) {
       publish({ state: "off", error: null, campaigns: [], days: [] });
+    } else if (!r.ok && poll && store.state === "live") {
+      // A failed background check keeps the numbers already shown.
     } else if (!r.ok) {
       const detail = typeof data.detail === "string" ? data.detail : `Request failed (${r.status})`;
       publish({ state: "offline", error: detail });
@@ -89,6 +116,8 @@ export function loadInstantly(force = false) {
         fetchedAt: data.fetched_at ? data.fetched_at * 1000 : Date.now(),
         start: data.start ?? null,
         end: data.end ?? null,
+        replies: (Array.isArray(data.replies) ? data.replies : []).filter((x) => x?.id).map(toReply),
+        repliesError: typeof data.replies_error === "string" ? data.replies_error : null,
       });
     }
     return store;
@@ -100,6 +129,28 @@ export function loadInstantly(force = false) {
 export const instantlyLive = () => store;
 export const liveCampaigns = () => store.campaigns;
 export const liveDays = () => store.days;
+export const liveReplies = () => store.replies;
+
+/* Background refresh while at least one page using the data is open. */
+let watchers = 0;
+let timer = null;
+const visible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
+function onVisible() {
+  if (visible() && store.fetchedAt && Date.now() - store.fetchedAt > 60000) loadInstantly("poll");
+}
+function watch() {
+  watchers += 1;
+  if (watchers > 1) return;
+  timer = setInterval(() => { if (visible()) loadInstantly("poll"); }, POLL_MS);
+  document.addEventListener?.("visibilitychange", onVisible);
+}
+function unwatch() {
+  watchers = Math.max(0, watchers - 1);
+  if (watchers) return;
+  clearInterval(timer);
+  timer = null;
+  document.removeEventListener?.("visibilitychange", onVisible);
+}
 
 /** Totals across live campaigns, in the shape of the seed `He` totals. */
 export function liveTotals(campaigns = store.campaigns) {
@@ -123,8 +174,12 @@ export function useInstantly() {
   React.useEffect(() => {
     window.addEventListener(CHANGE_EVENT, bump);
     loadInstantly();
-    return () => window.removeEventListener(CHANGE_EVENT, bump);
+    watch();
+    return () => {
+      window.removeEventListener(CHANGE_EVENT, bump);
+      unwatch();
+    };
   }, []);
-  const reload = React.useCallback(() => loadInstantly(true), []);
+  const reload = React.useCallback(() => loadInstantly("force"), []);
   return { ...store, reload };
 }

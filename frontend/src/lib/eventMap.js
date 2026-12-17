@@ -62,6 +62,17 @@ export function lumaSlug(link) {
 
 export const eventUrl = (event) => (event?.slug ? `https://luma.com/${event.slug}` : null);
 
+/**
+ * The event a campaign row points to: its pasted invite link (row.link), or, for rows saved before links were
+ * pasted directly, the event picked from the list (row.eventId). A pasted link has no event date, so the
+ * 24-hour cutoff only applies to events picked from the list.
+ */
+export function rowEvent(row) {
+  const slug = lumaSlug(row?.link);
+  if (slug) return { id: `link:${slug}`, name: `luma.com/${slug}`, slug, date: null, pasted: true };
+  return eventById(row?.eventId);
+}
+
 function initialMap() {
   return Object.fromEntries(
     EMAIL_CAMPAIGNS.map((c) => [c.id, {
@@ -117,7 +128,7 @@ function start() {
   // Campaigns may already be loaded (another page asked first): use them now.
   if (liveCampaigns().length) {
     syncLiveCampaigns();
-    shared.map = merged(lastSaved);
+    publish({ map: merged(lastSaved) });
   }
   loadInstantly();
   if (!EVENT_MAP_SHARED) {
@@ -234,8 +245,8 @@ export function resolveLink(campaignId, map) {
   const campaign = EMAIL_CAMPAIGNS.find((c) => c.id === campaignId);
   if (!campaign) return { ok: false, reason: "Campaign not known for this conversation." };
   const row = map[campaignId];
-  const event = eventById(row?.eventId);
-  if (!event) return { ok: false, campaign, reason: `${campaign.name} has no Luma event in the Event Map.` };
+  const event = rowEvent(row);
+  if (!event) return { ok: false, campaign, reason: `${campaign.name} has no invite link in the Event Map.` };
   if (!isConfirmed(row)) return { ok: false, campaign, event, reason: `The event for ${campaign.name} is not confirmed yet.` };
   const h = hoursUntil(event);
   if (h !== null && h < LINK_CUTOFF_HOURS) {
@@ -273,8 +284,8 @@ export function applyEventLink(text, campaignId, map) {
 export function useEventMap() {
   const [, rerender] = React.useReducer((n) => n + 1, 0);
   React.useEffect(() => {
+    window.addEventListener(CHANGE_EVENT, rerender); // listen first, so a change made by start() redraws
     start();
-    window.addEventListener(CHANGE_EVENT, rerender);
     return () => window.removeEventListener(CHANGE_EVENT, rerender);
   }, []);
   const { map } = shared;
@@ -284,10 +295,20 @@ export function useEventMap() {
     if ((row?.eventId ?? null) === (eventId || null)) return Promise.resolve();
     return saveRow(campaignId, { ...row, eventId: eventId || null, version: (row?.version ?? 0) + 1 });
   };
+  /** Paste (or with "", clear) a campaign's Luma invite link. Any change un-confirms the row. */
+  const setLink = (campaignId, link) => {
+    const row = map[campaignId];
+    const text = String(link ?? "").trim();
+    const slug = lumaSlug(text);
+    if (text && !slug) return Promise.reject(new Error("Paste a Luma event link, like https://luma.com/your-event."));
+    const next = slug ? `https://luma.com/${slug}` : null;
+    if ((row?.link ?? null) === next && !row?.eventId) return Promise.resolve();
+    return saveRow(campaignId, { ...row, link: next, eventId: null, version: (row?.version ?? 0) + 1 });
+  };
   const confirm = (campaignId) => {
     const row = map[campaignId];
-    if (!row?.eventId) return Promise.resolve();
+    if (!rowEvent(row)) return Promise.resolve();
     return saveRow(campaignId, { ...row, confirmedVersion: row.version, confirmedAt: new Date().toISOString() });
   };
-  return { map, events: allEvents(), state: shared.state, error: shared.error, shared: EVENT_MAP_SHARED, setEvent, confirm };
+  return { map, events: allEvents(), state: shared.state, error: shared.error, shared: EVENT_MAP_SHARED, setEvent, setLink, confirm };
 }
