@@ -2,6 +2,8 @@
 
 - GET  /api/connections/instantly/campaigns: every campaign in the connected Instantly workspace
   (id, name, status), for the Event Map's campaign picker.
+- GET  /api/connections/instantly/overview: per-campaign totals and a per-day series from Instantly,
+  for the Overview, Analytics and Event Map pages. Read-only, kept for a few minutes per server instance.
 - POST /api/connections/{claude|instantly}/test: does the saved key work? Claude is checked by looking up
   the configured model (no tokens are used); Instantly by reading its campaigns.
 
@@ -10,10 +12,14 @@ Nothing here returns a key.
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import time
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from app.ai import providers
@@ -41,6 +47,42 @@ class Campaign(BaseModel):
     id: str
     name: str
     status: str
+
+
+class CampaignStats(BaseModel):
+    id: str
+    name: str
+    status: str
+    leads: int = 0
+    contacted: int = 0
+    sent: int = 0
+    replies: int = 0
+    auto_replies: int = 0
+    bounces: int = 0
+    unsubscribed: int = 0
+    opportunities: int = 0
+    opened: int = 0
+    clicks: int = 0
+
+
+class DayStats(BaseModel):
+    day: str
+    sent: int = 0
+    contacted: int = 0
+    new_contacted: int = 0
+    replies: int = 0
+    auto_replies: int = 0
+    opportunities: int = 0
+    opened: int = 0
+    clicks: int = 0
+
+
+class Overview(BaseModel):
+    start: str
+    end: str
+    fetched_at: float
+    campaigns: list[CampaignStats]
+    daily: list[DayStats]
 
 
 class TestOut(BaseModel):
@@ -84,6 +126,108 @@ async def instantly_campaigns() -> list[Campaign]:
     except ConnectorError as exc:
         raise HTTPException(502, str(exc)) from exc
     return sorted(rows, key=lambda c: c.name.lower())
+
+
+OVERVIEW_TTL_S = 300.0
+_overview_cache: dict[str, tuple[float, Overview]] = {}
+
+
+def _n(value: Any) -> int:
+    """A count from Instantly, or 0 when it is missing or not a number."""
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, (int, float)):
+        return max(0, int(value))
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return 0
+
+
+def _rows(data: Any) -> list[dict[str, Any]]:
+    rows = data.get("items", data.get("result", [])) if isinstance(data, dict) else data
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def _campaign_stats(listed: list[Campaign], analytics: Any) -> list[CampaignStats]:
+    """Every listed campaign with its all-time numbers (zeros for one Instantly has no numbers for)."""
+    out = {c.id: CampaignStats(id=c.id, name=c.name, status=c.status) for c in listed}
+    for r in _rows(analytics):
+        cid = str(r.get("campaign_id") or "")
+        if not cid:
+            continue
+        base = out.get(cid) or CampaignStats(
+            id=cid,
+            name=str(r.get("campaign_name") or "Untitled campaign"),
+            status=_status(r.get("campaign_status")),
+        )
+        out[cid] = base.model_copy(
+            update={
+                "leads": _n(r.get("leads_count")),
+                "contacted": _n(r.get("contacted_count")),
+                "sent": _n(r.get("emails_sent_count")),
+                "replies": _n(r.get("reply_count_unique", r.get("reply_count"))),
+                "auto_replies": _n(r.get("reply_count_automatic_unique", r.get("reply_count_automatic"))),
+                "bounces": _n(r.get("bounced_count")),
+                "unsubscribed": _n(r.get("unsubscribed_count")),
+                "opportunities": _n(r.get("total_opportunities")),
+                "opened": _n(r.get("open_count_unique", r.get("open_count"))),
+                "clicks": _n(r.get("link_click_count_unique", r.get("link_click_count"))),
+            }
+        )
+    return sorted(out.values(), key=lambda c: c.name.lower())
+
+
+def _day_stats(daily: Any, start: str, end: str) -> list[DayStats]:
+    days: dict[str, DayStats] = {}
+    for r in _rows(daily):
+        day = str(r.get("date") or "")[:10]
+        if len(day) != 10 or not (start <= day <= end):
+            continue
+        days[day] = DayStats(
+            day=day,
+            sent=_n(r.get("sent")),
+            contacted=_n(r.get("contacted")),
+            new_contacted=_n(r.get("new_leads_contacted")),
+            replies=_n(r.get("unique_replies", r.get("replies"))),
+            auto_replies=_n(r.get("unique_replies_automatic", r.get("replies_automatic"))),
+            opportunities=_n(r.get("unique_opportunities", r.get("opportunities"))),
+            opened=_n(r.get("unique_opened", r.get("opened"))),
+            clicks=_n(r.get("unique_clicks", r.get("clicks"))),
+        )
+    return [days[d] for d in sorted(days)]
+
+
+@router.get("/instantly/overview")
+async def instantly_overview(days: int = Query(360, ge=1, le=730), refresh: bool = False) -> Overview:
+    """All-time numbers per campaign plus a per-day series for the last N days. Only reads Instantly."""
+    key = get_settings().INSTANTLY_API_KEY
+    if key is None:
+        raise HTTPException(409, "Instantly is not connected. Add its API key on the Integrations page.")
+    cache_key = f"{hashlib.sha256(key.get_secret_value().encode()).hexdigest()[:16]}:{days}"
+    hit = _overview_cache.get(cache_key)
+    if hit and not refresh and hit[0] > time.time():
+        return hit[1]
+    end = datetime.now(UTC).date()
+    start = end - timedelta(days=days - 1)
+    try:
+        listed, analytics, daily = await asyncio.gather(
+            _all_campaigns(),
+            instantly.campaign_analytics(),
+            instantly.daily_analytics(start_date=start.isoformat(), end_date=end.isoformat()),
+        )
+    except ConnectorError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    out = Overview(
+        start=start.isoformat(),
+        end=end.isoformat(),
+        fetched_at=time.time(),
+        campaigns=_campaign_stats(listed, analytics),
+        daily=_day_stats(daily, start.isoformat(), end.isoformat()),
+    )
+    if len(_overview_cache) > 20:
+        _overview_cache.clear()
+    _overview_cache[cache_key] = (time.time() + OVERVIEW_TTL_S, out)
+    return out
 
 
 async def _test_claude() -> TestOut:

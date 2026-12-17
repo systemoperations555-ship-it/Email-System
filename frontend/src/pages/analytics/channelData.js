@@ -1,10 +1,12 @@
 /*
   Channel analytics for the Analytics page: a daily series per outreach channel.
-  There is no data until real sources are connected, so every series is empty (zero).
+  Email days come live from the connected Instantly account (lib/instantlyLive.js); until they arrive, or
+  without Instantly, every day is zero.
   The aggregation helpers below stay so the page works unchanged once data arrives.
 */
 import { an } from "../../lib/core.js";
 import { Cv } from "../../data/seed.js";
+import { liveDays } from "../../lib/instantlyLive.js";
 
 /* ---------------------------------------------------------------- */
 /* Dates (UTC day strings, YYYY-MM-DD)                               */
@@ -134,12 +136,25 @@ export const CITIES = [...new Set(EVENTS.map((e) => e.city))].sort();
 /* ---------------------------------------------------------------- */
 
 const DAYS = eachDay(SERIES_START, SNAPSHOT);
-/* No email history until Instantly is connected: every day is zero. */
+/* Every day in the window, zero until Instantly has numbers for it. */
 function buildEmail() {
   return DAYS.map((day) => ({ day, sent: 0, contacted: 0, replied: 0, positive: 0, autoReplies: 0, bounces: 0, meetings: 0, opened: 0 }));
 }
 
-const EMAIL_DAYS = buildEmail();
+const ZERO_DAYS = buildEmail();
+let mergedFrom = null;
+let mergedDays = ZERO_DAYS;
+
+/** The email series: Instantly's live day rows over the zero days (recomputed only when new data arrives). */
+function emailDays() {
+  const live = liveDays();
+  if (live !== mergedFrom) {
+    const byDay = new Map(live.map((d) => [d.day, d]));
+    mergedDays = ZERO_DAYS.map((z) => byDay.get(z.day) ?? z);
+    mergedFrom = live;
+  }
+  return mergedDays;
+}
 
 /* ---------------------------------------------------------------- */
 /* Aggregation                                                       */
@@ -208,7 +223,7 @@ export function summarize(channel, from, to, options = {}) {
   const city = options.city ?? "all";
 
   if (channel === "email") {
-    const t = sumRows(EMAIL_DAYS, from, to, ["sent", "contacted", "replied", "positive", "autoReplies", "bounces", "meetings", "opened"]);
+    const t = sumRows(emailDays(), from, to, ["sent", "contacted", "replied", "positive", "autoReplies", "bounces", "meetings", "opened"]);
     const delivered = t.sent - t.bounces;
     const conversions = conversionsFor("email", from, to);
     const prov = "live";
@@ -345,7 +360,7 @@ export function timeSeries(from, to, city = "all") {
     return rows.get(key);
   };
   for (const day of eachDay(from, to)) row(day);
-  for (const r of EMAIL_DAYS) if (inRange(r.day, from, to)) { const b = row(r.day); b.emailSent += r.sent; b.emailReplies += r.replied; }
+  for (const r of emailDays()) if (inRange(r.day, from, to)) { const b = row(r.day); b.emailSent += r.sent; b.emailReplies += r.replied; }
   for (const e of EVENTS) {
     for (const [day, channels] of Object.entries(e.dailyByChannel)) {
       if (!inRange(day, from, to)) continue;

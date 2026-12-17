@@ -6,6 +6,7 @@ import { Activity as ActivityIcon, AlertTriangle as AlertTriangleIcon, CalendarC
 import { DateInput, EmptyState, Field, FilterBar, KeyValues, MetricCard, MetricGrid, Panel, ProgressBar, ProvBadge, Section, Segmented, SimpleTable } from "../../components/ui.jsx";
 import { _v } from "../../data/seed.js";
 import { Ds } from "../../lib/core.js";
+import { liveTotals, useInstantly } from "../../lib/instantlyLive.js";
 import { CITIES, DATA_START, DEFAULT_RANGE, RANGE_PRESETS, SNAPSHOT, emailRegistrationsOf, eventsInRange, formatDay, formatRange, registrationsBySource, resolveRange, summarize, summarizeWithPrevious, timeSeries } from "./channelData.js";
 
 /* ---------------------------------------------------------------- */
@@ -172,7 +173,8 @@ function Funnel({ stages, color }) {
 }
 
 function CampaignTable({ channel }) {
-  const rows = _v.filter((c) => CAMPAIGN_CHANNELS[channel].includes(c.channel) && c.sent).sort((a, b) => b.registrations - a.registrations);
+  const live = useInstantly();
+  const rows = [..._v, ...live.campaigns].filter((c) => CAMPAIGN_CHANNELS[channel].includes(c.channel) && c.sent).sort((a, b) => b.registrations - a.registrations);
   return (
     <Panel title="Campaign comparison" sub="Campaign-to-date totals, sorted by registrations. Not split by date.">
       {rows.length ? (
@@ -209,6 +211,9 @@ const HISTORY_SHOW_RATE = HISTORY_EVENTS.showRate ?? 0;
 /* ---------------------------------------------------------------- */
 
 export function EmailAnalysis({ range: rangeProp, chart: chartProp }) {
+  const live = useInstantly(); // re-render when Instantly numbers arrive
+  // Instantly reports bounces per campaign, not per day: show the all-time rate across campaigns.
+  const allTime = live.state === "live" && live.campaigns.length ? liveTotals(live.campaigns) : null;
   const own = useDateRange();
   const range = rangeProp ?? own.range;
   const chart = chartProp ?? Ds();
@@ -239,11 +244,11 @@ export function EmailAnalysis({ range: rangeProp, chart: chartProp }) {
           <MetricCard
             icon={AlertTriangleIcon}
             label="Bounce rate"
-            value={pct(now.bounceRate, 2)}
-            tone={now.bounceRate > 0.02 ? "bad" : undefined}
+            value={allTime ? pct(allTime.sent ? allTime.bounces / allTime.sent : null, 2) : pct(now.bounceRate, 2)}
+            tone={(allTime ? allTime.sent && allTime.bounces / allTime.sent : now.bounceRate) > 0.02 ? "bad" : undefined}
             prov={now.prov.bounces}
-            {...rateDelta(now.bounceRate, prev.bounceRate, "down")}
-            hint={`${fmt(now.bounces)} bounced, keep under 2%`}
+            {...(allTime ? {} : rateDelta(now.bounceRate, prev.bounceRate, "down"))}
+            hint={allTime ? `All-time, ${fmt(allTime.bounces)} bounced across campaigns. Keep under 2%` : `${fmt(now.bounces)} bounced, keep under 2%`}
           />
           <MetricCard icon={TicketIcon} label="Conversions" value={fmt(now.conversions)} prov="live" {...countDelta(now.conversions, prev.conversions)} hint="Luma regs with email codes" />
         </MetricGrid>
@@ -328,6 +333,7 @@ export function EmailAnalysis({ range: rangeProp, chart: chartProp }) {
  * for the Email section's event view.
  */
 export function EventAnalysis({ range: rangeProp, chart: chartProp, city: cityProp, onCity: onCityProp, emailFocus = false }) {
+  useInstantly(); // re-render when Instantly numbers arrive (the series mixes email and events)
   const own = useDateRange();
   const [ownCity, setOwnCity] = useCityParam();
   const range = rangeProp ?? own.range;

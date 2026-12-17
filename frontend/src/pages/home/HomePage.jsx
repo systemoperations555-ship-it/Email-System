@@ -10,6 +10,7 @@ import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAx
 import { AlertStrip, Badge, DataTable, EmptyState, MetricCard, MetricGrid, PageHeader, Panel, ProgressBar, Section, Segmented, Select } from "../../components/ui.jsx";
 import { He, _v, wa } from "../../data/seed.js";
 import { Ds, Jx, ML, Pg, Tn, Xi, b0, fn, js, yr } from "../../lib/core.js";
+import { liveTotals, useInstantly } from "../../lib/instantlyLive.js";
 import { AnalysisToolbar, EmailAnalysis, EventAnalysis, useParamUpdater } from "../analytics/ChannelViews.jsx";
 import { CONVERSATIONS } from "../outreach/OutreachInboxPage.jsx";
 
@@ -25,7 +26,7 @@ const SOURCES = {
   Manual: { label: "Manual email", channels: ["Team email"] },
 };
 const EMAIL_CHANNELS = [...SOURCES.Instantly.channels, ...SOURCES.Manual.channels];
-const EMAIL_CAMPAIGNS = _v.filter((c) => EMAIL_CHANNELS.includes(c.channel));
+const SEED_EMAIL_CAMPAIGNS = _v.filter((c) => EMAIL_CHANNELS.includes(c.channel));
 const sourceOf = (c) => (SOURCES.Instantly.channels.includes(c.channel) ? "Instantly" : "Manual");
 const STATUSES = ["All", "Active", "Paused", "Completed", "Scheduled", "Stopped"];
 
@@ -53,8 +54,6 @@ function totals(rows) {
   }), { leads: 0, sent: 0, replies: 0, positive: 0, bounces: 0, registrations: 0, active: 0, count: 0 });
 }
 
-const bounceRate = He.sent ? He.bounces / He.sent : 0;
-
 /** Leads → sent → replies → positive → registrations, as proportional bars. */
 function FunnelPanel({ title, sub, t }) {
   const steps = [["Leads", t.leads], ["Sent", t.sent], ["Replies", t.replies], ["Positive replies", t.positive], ["Registrations", t.registrations]];
@@ -80,6 +79,12 @@ function FunnelPanel({ title, sub, t }) {
 }
 
 function HomePage() {
+  const live = useInstantly();
+  // Seed (manual) campaigns plus the connected Instantly account's live campaigns, with all-time totals.
+  const EMAIL_CAMPAIGNS = [...SEED_EMAIL_CAMPAIGNS, ...live.campaigns];
+  const T = live.campaigns.length ? liveTotals(live.campaigns) : He;
+  const bounceRate = T.sent ? T.bounces / T.sent : 0;
+  const updated = live.fetchedAt ? new Date(live.fetchedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : null;
   const chart = Ds();
   const navigate = useNavigate();
   const { open: openEntity } = Xi();
@@ -172,7 +177,17 @@ function HomePage() {
       {view === "overview" && <>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-3">{viewSwitch}</div>
 
-        {!EMAIL_CAMPAIGNS.length && (
+        {live.state === "loading" && !EMAIL_CAMPAIGNS.length && (
+          <Panel className="mb-6"><p className="text-[13px] text-sub" role="status">Loading your Instantly campaigns…</p></Panel>
+        )}
+        {live.state === "offline" && (
+          <Panel className="mb-6">
+            <EmptyState icon={PlugIcon} title="Couldn't load Instantly numbers" action={<button type="button" className="btn" onClick={live.reload}>Try again</button>}>
+              {live.error || "The backend or Instantly could not be reached."}
+            </EmptyState>
+          </Panel>
+        )}
+        {live.state === "off" && !EMAIL_CAMPAIGNS.length && (
           <Panel className="mb-6">
             <EmptyState icon={PlugIcon} title="No email data yet" action={<Link to="/settings/integrations" className="btn"><PlugIcon size={15} />Open Integrations</Link>}>
               Connect Instantly to see campaigns, sends and replies here. Until then every number on this page is zero.
@@ -182,15 +197,15 @@ function HomePage() {
 
         <Section
           title="Key metrics"
-          sub="Instantly cold email"
+          sub={updated ? <>Instantly cold email, all time · updated {updated} · <button type="button" className="text-accent font-medium" onClick={live.reload} disabled={live.state === "loading"}>{live.state === "loading" ? "Refreshing…" : "Refresh"}</button></> : "Instantly cold email"}
           action={<Link to="/analytics" className="text-[13px] text-accent font-medium inline-flex items-center gap-1">Full analytics <ArrowRightIcon size={14} /></Link>}
         >
           <MetricGrid cols={5}>
-            <MetricCard icon={SendIcon} label="Emails sent" value={fmt(He.sent)} hint={`${fmt(He.contacted)} people contacted`} />
-            <MetricCard icon={ReplyIcon} label="Reply rate" value={pct(He.replies, He.contacted)} hint={`${He.replies} human · ${He.autoReplies} auto-replies excluded`} to="/outreach/inbox" />
-            <MetricCard icon={ThumbsUpIcon} label="Interested" value={fmt(He.interested)} hint={`${pct(He.interested, He.replies, 0)} of human replies`} to="/outreach/inbox" />
-            <MetricCard icon={MailWarningIcon} label="Bounce rate" value={pct(He.bounces, He.sent)} tone={bounceRate > 0.02 ? "bad" : undefined} hint={`${fmt(He.bounces)} bounced · keep under 2%`} to="/outreach/sequences?tab=deliverability" />
-            <MetricCard icon={CalendarCheckIcon} label="Meetings booked" value={fmt(He.meetings)} hint="From interested replies" />
+            <MetricCard icon={SendIcon} label="Emails sent" value={fmt(T.sent)} hint={`${fmt(T.contacted)} people contacted`} />
+            <MetricCard icon={ReplyIcon} label="Reply rate" value={pct(T.replies, T.contacted)} hint={`${T.replies} human · ${T.autoReplies} auto-replies excluded`} to="/outreach/inbox" />
+            <MetricCard icon={ThumbsUpIcon} label="Interested" value={fmt(T.interested)} hint={`${pct(T.interested, T.replies, 0)} of human replies`} to="/outreach/inbox" />
+            <MetricCard icon={MailWarningIcon} label="Bounce rate" value={pct(T.bounces, T.sent)} tone={bounceRate > 0.02 ? "bad" : undefined} hint={`${fmt(T.bounces)} bounced · keep under 2%`} to="/outreach/sequences?tab=deliverability" />
+            <MetricCard icon={CalendarCheckIcon} label="Meetings booked" value={fmt(T.meetings)} hint="From interested replies" />
             <MetricCard icon={TicketCheckIcon} label="Registrations" value={fmt(tI.registrations + tM.registrations)} hint={`${fmt(tI.registrations)} Instantly · ${fmt(tM.registrations)} manual`} to="/analytics?view=events" />
             <MetricCard icon={UsersIcon} label="Leads in campaigns" value={fmt(tI.leads)} hint={`${tI.count} Instantly campaigns`} />
             <MetricCard icon={ZapIcon} label="Active campaigns" value={active.length} hint={`${EMAIL_CAMPAIGNS.filter((c) => c.status === "Scheduled").length} scheduled`} />

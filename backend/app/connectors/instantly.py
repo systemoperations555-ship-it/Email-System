@@ -44,6 +44,14 @@ async def campaign_analytics(
     return await _request("GET", "/campaigns/analytics", params=params)
 
 
+async def daily_analytics(
+    start_date: str | None = None, end_date: str | None = None, campaign_id: str | None = None
+) -> Any:
+    """Per-day totals (sent, contacted, replies, opportunities, ...) across campaigns, or for one."""
+    params = {"campaign_id": campaign_id, "start_date": start_date, "end_date": end_date}
+    return await _request("GET", "/campaigns/analytics/daily", params=params)
+
+
 async def list_emails(
     campaign_id: str | None = None, search: str | None = None, received_only: bool = True, limit: int = 20
 ) -> Any:

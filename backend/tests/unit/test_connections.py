@@ -80,3 +80,156 @@ def test_claude_test_without_key_spends_nothing(monkeypatch: pytest.MonkeyPatch)
 
 def test_unknown_service_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _client(monkeypatch).post("/api/connections/luma/test").status_code == 422
+
+
+# ---------------------------------------------------------------- dashboard overview (read-only)
+
+ANALYTICS = [
+    {
+        "campaign_name": "lookalike 1",
+        "campaign_id": "c1",
+        "campaign_status": 1,
+        "leads_count": 1785,
+        "contacted_count": 1014,
+        "emails_sent_count": 1987,
+        "reply_count": 2,
+        "reply_count_unique": 1,
+        "reply_count_automatic_unique": 7,
+        "bounced_count": 19,
+        "total_opportunities": 0,
+        "open_count_unique": "3",
+    },
+    {"campaign_id": "c9", "campaign_name": "Only in analytics", "campaign_status": 3, "emails_sent_count": 5},
+    {"campaign_id": "", "emails_sent_count": 99},
+    "not a row",
+]
+DAILY = [
+    {
+        "date": "2026-12-16",
+        "sent": 994,
+        "contacted": 994,
+        "new_leads_contacted": 994,
+        "replies": 1,
+        "unique_replies": 1,
+        "replies_automatic": 5,
+        "unique_replies_automatic": 5,
+        "opportunities": 1,
+    },
+    {"date": "2026-12-10", "sent": 962, "replies": 3, "unique_replies": 3, "opportunities": None},
+    {"date": "1999-01-01", "sent": 1},
+    {"date": "bad", "sent": 1},
+]
+
+
+@pytest.fixture
+def overview(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    from app.api import connections
+
+    connections._overview_cache.clear()
+    calls: dict[str, Any] = {"analytics": 0, "daily": []}
+
+    async def listed(search: Any = None, limit: int = 50, starting_after: Any = None) -> Any:
+        return {
+            "items": [
+                {"id": "c1", "name": "lookalike 1", "status": 1},
+                {"id": "c2", "name": "Draft one", "status": 0},
+            ]
+        }
+
+    async def analytics(**_: Any) -> Any:
+        calls["analytics"] += 1
+        return ANALYTICS
+
+    async def daily(**kw: Any) -> Any:
+        calls["daily"].append(kw)
+        return {"result": DAILY}
+
+    monkeypatch.setattr(instantly, "list_campaigns", listed)
+    monkeypatch.setattr(instantly, "campaign_analytics", analytics)
+    monkeypatch.setattr(instantly, "daily_analytics", daily)
+    return calls
+
+
+def test_overview_needs_instantly(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = _client(monkeypatch).get("/api/connections/instantly/overview")
+    assert r.status_code == 409
+
+
+def test_overview_merges_campaigns_and_numbers(
+    monkeypatch: pytest.MonkeyPatch, overview: dict[str, Any]
+) -> None:
+    r = _client(monkeypatch, INSTANTLY_API_KEY=SECRET).get("/api/connections/instantly/overview?days=3650")
+    assert r.status_code == 422  # range capped
+    r = _client(monkeypatch, INSTANTLY_API_KEY=SECRET).get("/api/connections/instantly/overview?days=730")
+    assert r.status_code == 200
+    body = r.json()
+    by_id = {c["id"]: c for c in body["campaigns"]}
+    assert set(by_id) == {"c1", "c2", "c9"}
+    c1 = by_id["c1"]
+    assert (
+        c1["status"],
+        c1["leads"],
+        c1["sent"],
+        c1["replies"],
+        c1["auto_replies"],
+        c1["bounces"],
+        c1["opened"],
+    ) == (
+        "Active",
+        1785,
+        1987,
+        1,
+        7,
+        19,
+        3,
+    )
+    assert by_id["c2"]["sent"] == 0 and by_id["c2"]["status"] == "Draft"
+    assert by_id["c9"]["status"] == "Completed"
+    days = body["daily"]
+    assert [d["day"] for d in days] == [
+        "2026-12-10",
+        "2026-12-16",
+    ]  # sorted, out-of-range and bad dates dropped
+    assert days[1]["replies"] == 1 and days[1]["auto_replies"] == 5 and days[0]["opportunities"] == 0
+    assert (
+        overview["daily"][0]["start_date"] == body["start"]
+        and overview["daily"][0]["end_date"] == body["end"]
+    )
+    assert SECRET not in r.text
+
+
+def test_overview_is_cached_until_refresh(monkeypatch: pytest.MonkeyPatch, overview: dict[str, Any]) -> None:
+    c = _client(monkeypatch, INSTANTLY_API_KEY=SECRET)
+    c.get("/api/connections/instantly/overview")
+    c.get("/api/connections/instantly/overview")
+    assert overview["analytics"] == 1
+    c.get("/api/connections/instantly/overview?refresh=true")
+    assert overview["analytics"] == 2
+
+
+def test_overview_reports_instantly_errors(monkeypatch: pytest.MonkeyPatch, overview: dict[str, Any]) -> None:
+    async def broken(**_: Any) -> Any:
+        raise ConnectorError("Instantly answered 429: slow down")
+
+    monkeypatch.setattr(instantly, "daily_analytics", broken)
+    r = _client(monkeypatch, INSTANTLY_API_KEY=SECRET).get("/api/connections/instantly/overview")
+    assert r.status_code == 502 and "429" in r.json()["detail"]
+
+
+async def test_daily_analytics_calls_the_daily_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    seen: list[httpx.Request] = []
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kw: real(
+            transport=httpx.MockTransport(lambda r: seen.append(r) or httpx.Response(200, json=[])), **kw
+        ),
+    )
+    monkeypatch.setenv("INSTANTLY_API_KEY", SECRET)
+    get_settings.cache_clear()
+    await instantly.daily_analytics(start_date="2026-12-01", end_date="2026-12-17")
+    assert seen[0].url.path.endswith("/campaigns/analytics/daily")
+    assert seen[0].url.params["start_date"] == "2026-12-01" and "campaign_id" not in seen[0].url.params

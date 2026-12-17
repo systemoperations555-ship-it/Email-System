@@ -17,6 +17,7 @@
 import React from "react";
 import { _v, si } from "../data/seed.js";
 import { supabaseAuth, supabaseDb } from "./supabaseStore.js";
+import { INSTANTLY_CHANGE_EVENT, liveCampaigns, loadInstantly } from "./instantlyLive.js";
 
 const STORE_KEY = "fnf.eventMap.v1";
 const EVENTS_KEY = "fnf.eventMap.events.v1";
@@ -27,7 +28,17 @@ export const EVENT_MAP_SHARED = !!supabaseDb;
 export const LINK_CUTOFF_HOURS = 24;
 export const PLACEHOLDER = "[EVENT LINK]";
 
-export const EMAIL_CAMPAIGNS = _v.filter((c) => ["Instantly", "Team email"].includes(c.channel));
+const SEED_CAMPAIGNS = _v.filter((c) => ["Instantly", "Team email"].includes(c.channel));
+/*
+  Seed campaigns plus the connected Instantly account's live campaigns (lib/instantlyLive.js). The array is
+  refilled in place when live campaigns arrive, so every module holding it sees them.
+*/
+export const EMAIL_CAMPAIGNS = [...SEED_CAMPAIGNS];
+
+function syncLiveCampaigns() {
+  const seedIds = new Set(SEED_CAMPAIGNS.map((c) => c.id));
+  EMAIL_CAMPAIGNS.splice(0, EMAIL_CAMPAIGNS.length, ...SEED_CAMPAIGNS, ...liveCampaigns().filter((c) => !seedIds.has(c.id)));
+}
 
 /* Known Luma events from the seed. Only events with a Luma page can be picked. */
 export const LUMA_EVENTS = si.map((e) => ({
@@ -53,7 +64,11 @@ export const eventUrl = (event) => (event?.slug ? `https://luma.com/${event.slug
 
 function initialMap() {
   return Object.fromEntries(
-    EMAIL_CAMPAIGNS.map((c) => [c.id, { eventId: LUMA_EVENTS.find((e) => e.id === c.event)?.slug ? c.event : null, version: 1, confirmedVersion: null, confirmedAt: null }]),
+    EMAIL_CAMPAIGNS.map((c) => [c.id, {
+      // Seed campaigns name their event; a live Instantly campaign starts with the hand-added event linked to it.
+      eventId: (LUMA_EVENTS.find((e) => e.id === c.event)?.slug ? c.event : null) ?? customEvents.find((e) => e.instantlyCampaign?.id === c.id)?.id ?? null,
+      version: 1, confirmedVersion: null, confirmedAt: null,
+    }]),
   );
 }
 
@@ -74,7 +89,10 @@ function writeLocal(key, value) {
   }
 }
 
+let lastSaved = null; // the saved rows last read, so the map can be rebuilt when live campaigns arrive
+
 function merged(saved) {
+  lastSaved = saved;
   const base = initialMap();
   for (const id of Object.keys(base)) if (saved?.[id]) base[id] = { ...base[id], ...saved[id] };
   return base;
@@ -92,6 +110,16 @@ function publish(patch) {
 function start() {
   if (started) return;
   started = true;
+  window.addEventListener(INSTANTLY_CHANGE_EVENT, () => {
+    syncLiveCampaigns();
+    publish({ map: merged(lastSaved) });
+  });
+  // Campaigns may already be loaded (another page asked first): use them now.
+  if (liveCampaigns().length) {
+    syncLiveCampaigns();
+    shared.map = merged(lastSaved);
+  }
+  loadInstantly();
   if (!EVENT_MAP_SHARED) {
     customEvents = readLocal(EVENTS_KEY, []).filter((e) => e?.id && e.slug);
     publish({ map: merged(readLocal(STORE_KEY, null)) });
