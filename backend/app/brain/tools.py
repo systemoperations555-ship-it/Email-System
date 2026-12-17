@@ -9,6 +9,7 @@ nothing here sends or changes anything outside this app by itself.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -335,7 +336,69 @@ def build_tools(admin: bool = False, proposals: list[dict[str, Any]] | None = No
 
     if admin:
         _add_setup_tools(add, proposals)
-    return [Tool(name, desc, schema, _guard(fn)) for name, desc, schema, fn in specs]
+    return [Tool(name, desc, schema, _guard(_validated(schema, fn))) for name, desc, schema, fn in specs]
+
+
+_TYPES: dict[str, tuple[type, ...]] = {
+    "string": (str,),
+    "integer": (int,),
+    "number": (int, float),
+    "boolean": (bool,),
+    "object": (dict,),
+    "array": (list,),
+}
+
+
+def _valid_args(schema: dict[str, Any], args: Any) -> dict[str, Any]:
+    """The model's arguments, checked against the tool's schema before the tool runs.
+
+    Models (Claude less often, other providers more) sometimes send extra fields, nulls or the wrong type:
+    extras and nulls are dropped, numbers are kept inside their range, and anything else wrong becomes a
+    readable error the model can fix, instead of a crash inside the tool."""
+    if not isinstance(args, dict):
+        raise ValueError("the arguments must be an object")
+    props: dict[str, Any] = schema.get("properties", {})
+    out: dict[str, Any] = {}
+    for k, v in args.items():
+        rule = props.get(k)
+        if rule is None or v is None:
+            continue
+        want = rule.get("type")
+        ok_types = _TYPES.get(want)
+        if ok_types and (
+            not isinstance(v, ok_types) or (want in ("integer", "number") and isinstance(v, bool))
+        ):
+            if want == "integer" and isinstance(v, float) and v.is_integer():
+                v = int(v)
+            else:
+                raise ValueError(f"{k} must be {'a whole number' if want == 'integer' else want}")
+        if want == "array" and rule.get("items", {}).get("type") == "string":
+            if not all(isinstance(x, str) for x in v):
+                raise ValueError(f"{k} must be a list of text")
+        if "enum" in rule and v not in rule["enum"]:
+            raise ValueError(f"{k} must be one of {', '.join(map(str, rule['enum']))}")
+        if want in ("integer", "number"):
+            if "minimum" in rule:
+                v = max(v, rule["minimum"])
+            if "maximum" in rule:
+                v = min(v, rule["maximum"])
+        if want == "string":
+            if "maxLength" in rule and len(v) > rule["maxLength"]:
+                raise ValueError(f"{k} is too long (at most {rule['maxLength']} characters)")
+            if "pattern" in rule and not re.fullmatch(rule["pattern"], v):
+                raise ValueError(f"{k} has characters it can't have")
+        out[k] = v
+    missing = [k for k in schema.get("required", []) if k not in out]
+    if missing:
+        raise ValueError(f"missing {', '.join(missing)}")
+    return out
+
+
+def _validated(schema: dict[str, Any], fn: Handler) -> Handler:
+    async def run(args: dict[str, Any]) -> Any:
+        return await fn(_valid_args(schema, args))
+
+    return run
 
 
 # ---------------------------------------------------------------- setup tools (admins only)

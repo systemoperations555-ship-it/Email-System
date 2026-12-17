@@ -11,9 +11,9 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from fastapi.testclient import TestClient
 
+from app import auth
 from app.ai import claude as claude_mod
 from app.api import integrations
-from app import auth
 from app.api.main import create_app
 from app.brain import approvals, store
 from app.brain import tools as brain_tools

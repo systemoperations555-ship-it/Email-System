@@ -216,3 +216,37 @@ async def test_slack_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
     _route(monkeypatch, _down)
     with pytest.raises(ConnectorError, match="Slack could not be reached"):
         await slack.post_message("C1", "hi")
+
+
+# ---------------------------------------------------------------- IDs can't walk out of their endpoint
+
+
+@pytest.mark.parametrize("bad", ["../accounts", "../../api-keys", "a/b", "x?y=1", "c1#frag"])
+async def test_instantly_ids_stay_one_path_segment(monkeypatch: pytest.MonkeyPatch, bad: str) -> None:
+    _env(monkeypatch, INSTANTLY_API_KEY="i-secret")
+    seen = _route(monkeypatch, lambda _r: httpx.Response(200, json={}))
+    await instantly.get_campaign(bad)
+    await instantly.pause_campaign(bad)
+    for req in seen:
+        parts = req.url.raw_path.decode().split("?")[0].split("/")
+        assert parts[-2:] in (["campaigns", parts[-1]], [parts[-2], "pause"]), req.url
+        assert "/campaigns/" in req.url.raw_path.decode() and not req.url.query
+
+
+@pytest.mark.parametrize("bad", ["..", ".", "", "  "])
+async def test_dot_and_empty_ids_are_refused_before_sending(
+    monkeypatch: pytest.MonkeyPatch, bad: str
+) -> None:
+    _env(monkeypatch, INSTANTLY_API_KEY="i-secret")
+    seen = _route(monkeypatch, lambda _r: httpx.Response(200, json={}))
+    with pytest.raises(ConnectorError, match="not a valid ID"):
+        await instantly.activate_campaign(bad)
+    assert seen == []
+
+
+def test_google_ids_stay_one_path_segment() -> None:
+    from app.connectors import path_id
+
+    assert path_id("../../drive/v3/files") == "..%2F..%2Fdrive%2Fv3%2Ffiles"
+    assert path_id("Sheet1!A1:B2") == "Sheet1%21A1%3AB2"
+    assert path_id(" 1AbC_d-9 ") == "1AbC_d-9"

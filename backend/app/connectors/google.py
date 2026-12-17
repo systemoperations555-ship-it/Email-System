@@ -19,12 +19,12 @@ import time
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 
 import httpx
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
-from app.connectors import ConnectorError
+from app.connectors import ConnectorError, path_id
 from app.local_data import delete_file, now_iso, read_json, write_json
 from app.settings import get_settings
 
@@ -236,18 +236,18 @@ async def _sheets(method: str, path: str, *, params: dict | None = None, json: A
 
 async def sheet_info(spreadsheet_id: str) -> Any:
     return await _sheets(
-        "GET", quote(spreadsheet_id), params={"fields": "properties.title,sheets.properties"}
+        "GET", path_id(spreadsheet_id), params={"fields": "properties.title,sheets.properties"}
     )
 
 
 async def read_range(spreadsheet_id: str, cell_range: str) -> Any:
-    return await _sheets("GET", f"{quote(spreadsheet_id)}/values/{quote(cell_range)}")
+    return await _sheets("GET", f"{path_id(spreadsheet_id)}/values/{path_id(cell_range)}")
 
 
 async def append_row(spreadsheet_id: str, cell_range: str, values: list[Any]) -> Any:
     return await _sheets(
         "POST",
-        f"{quote(spreadsheet_id)}/values/{quote(cell_range)}:append",
+        f"{path_id(spreadsheet_id)}/values/{path_id(cell_range)}:append",
         params={"valueInputOption": "USER_ENTERED", "insertDataOption": "INSERT_ROWS"},
         json={"values": [values]},
     )
@@ -285,7 +285,7 @@ async def gmail_search(query: str = "", limit: int = 10) -> list[dict[str, Any]]
         msg = await _api(
             "gmail",
             "GET",
-            f"{GMAIL_URL}/messages/{m['id']}",
+            f"{GMAIL_URL}/messages/{path_id(m['id'])}",
             params={"format": "metadata", "metadataHeaders": ["From", "To", "Subject", "Date"]},
         )
         h = _headers(msg)
@@ -305,7 +305,7 @@ async def gmail_search(query: str = "", limit: int = 10) -> list[dict[str, Any]]
 
 
 async def gmail_read(message_id: str) -> dict[str, Any]:
-    msg = await _api("gmail", "GET", f"{GMAIL_URL}/messages/{quote(message_id)}", params={"format": "full"})
+    msg = await _api("gmail", "GET", f"{GMAIL_URL}/messages/{path_id(message_id)}", params={"format": "full"})
     h = _headers(msg)
     return {
         "id": msg["id"],

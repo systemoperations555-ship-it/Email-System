@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 
-from app.connectors import ConnectorError
+from app.connectors import ConnectorError, path_id
 from app.settings import get_settings
 
 
@@ -34,7 +34,7 @@ async def list_campaigns(
 
 
 async def get_campaign(campaign_id: str) -> Any:
-    return await _request("GET", f"/campaigns/{campaign_id}")
+    return await _request("GET", f"/campaigns/{path_id(campaign_id)}")
 
 
 async def campaign_analytics(
@@ -61,11 +61,11 @@ async def list_leads(search: str | None = None, campaign_id: str | None = None, 
 
 
 async def pause_campaign(campaign_id: str) -> Any:
-    return await _request("POST", f"/campaigns/{campaign_id}/pause")
+    return await _request("POST", f"/campaigns/{path_id(campaign_id)}/pause")
 
 
 async def activate_campaign(campaign_id: str) -> Any:
-    return await _request("POST", f"/campaigns/{campaign_id}/activate")
+    return await _request("POST", f"/campaigns/{path_id(campaign_id)}/activate")
 
 
 async def reply_to_email(sending_account: str, reply_to_uuid: str, subject: str, body: str) -> Any:

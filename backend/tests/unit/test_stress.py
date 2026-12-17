@@ -360,3 +360,30 @@ def test_big_but_allowed_inputs_are_handled(monkeypatch: pytest.MonkeyPatch) -> 
     huge = {"agent": "reply_agent", "text": "y" * 200_000}
     r = client.post("/api/ai/setup/apply", json={"tool": "update_agent_instructions", "args": huge})
     assert r.status_code == 422 and "too long" in r.json()["detail"]
+
+
+# ---------------------------------------------------------------- tool arguments are checked before tools run
+
+
+async def test_tool_arguments_are_cleaned_or_explained() -> None:
+    from app.brain.tools import INT, STR, _schema, _valid_args
+
+    schema = _schema({"limit": INT, "agent": STR, "on": {"type": "boolean"}}, ("agent",))
+    assert _valid_args(schema, {"agent": "brain", "limit": 5000, "extra": 1, "on": None}) == {
+        "agent": "brain",
+        "limit": 100,
+    }
+    assert _valid_args(schema, {"agent": "brain", "limit": -3})["limit"] == 1
+    assert _valid_args(schema, {"agent": "brain", "limit": 7.0})["limit"] == 7
+    for bad, msg in [
+        ({"agent": "brain", "limit": []}, "whole number"),
+        ({"agent": "brain", "limit": True}, "whole number"),
+        ({"agent": 3}, "must be string"),
+        ({}, "missing agent"),
+        ([], "must be an object"),
+    ]:
+        with pytest.raises(ValueError, match=msg):
+            _valid_args(schema, bad)
+    t = next(t for t in brain_tools.build_tools() if t.name == "agent_activity")
+    out = await t.handler({"limit": []})
+    assert out.get("is_error") and "whole number" in out["content"][0]["text"]

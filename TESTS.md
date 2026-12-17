@@ -3,6 +3,7 @@
 > This registry answers three questions: what tests exist, which rules need protecting, and where the evidence is.
 > Assets are grouped by module or workflow. The test code is the executable truth; this file holds only an index, assessments and evidence.
 > First full inventory: 2026-12-17 (258 tests collected; 257 passed, 1 skipped).
+> Bug sweep, 2026-12-17: about 8,400 random requests across all 56 API routes and 150 per Brain tool found no remaining server errors. 373 passed, 1 skipped.
 > Stress pass: 2026-12-17. Now 272 tests: 271 passed and 1 skipped, in 3 full runs in a row, every file on its own, and in reverse file order (all exit 0).
 
 ## 1. Test Entry Points
@@ -34,6 +35,7 @@ Levels: `unit`, `integration`, `contract`, `E2E`, `smoke`. Purposes: `rule prote
 | Integrations keys, custom integrations, connection tests | integration | rule protection | default | faked HTTP | `backend/tests/unit/test_integrations.py`, `backend/tests/unit/test_custom_integrations.py`, `backend/tests/unit/test_connections.py`, `backend/tests/unit/test_provider_coverage.py` | required |
 | Fuzzing (hypothesis) and stress: Approve/Reject races, 200 proposals, the sending switch under load, concurrent model-file writes, 400 concurrent API reads, the largest allowed inputs | unit, integration | rule protection, specialized protection | default (about 60 s) | none | `backend/tests/unit/test_stress.py` | required |
 | Business Graph logic (frontend) | unit | rule protection, regression protection | none yet (run by hand, see TEST-BUG-004) | none | scratchpad bundle, not in the repo | missing (no runner) |
+| Whole API and every Brain tool under random input (56 routes, 34 tools; `FUZZ_EXAMPLES` sets the depth, default 25 per route or tool) | integration | rule protection, specialized protection | default | none (outgoing HTTP blocked, temp folders) | `backend/tests/unit/test_api_fuzz.py` | required |
 | Instantly, Luma and Slack HTTP connectors | unit | rule protection | default | `MockTransport` | `backend/tests/unit/test_connectors_http.py` | required |
 | Settings safety, log redaction, shared store | unit | rule protection | default | none | `backend/tests/unit/test_settings.py`, `backend/tests/unit/test_logging.py`, `backend/tests/unit/test_shared_store.py` | required |
 | DB models and migrations (offline) | unit | rule protection | default | none | `backend/tests/unit/test_models.py`, `backend/tests/unit/test_migration.py` | required |
@@ -194,6 +196,22 @@ States: `missing`, `in progress`, `unverified`, `covered`, `not applicable`.
 - Fix: `agents.skills._write_atomic` retries the replace, and `providers._read_models` retries the read. Linux, where production runs, is unaffected either way.
 - Test node: `test_stress.py::test_concurrent_model_choice_writes_never_lose_the_choice` (6 writers and 3 readers)
 - Before the fix: 5 writer errors and 558 reader errors. After the fix: no errors and no empty reads.
+
+### TEST-BUG-008: The Brain's tools check their arguments before running
+- State: covered
+- Purpose: regression protection
+- Source: found by fuzzing every tool on 2026-12-17. A model sending the wrong type (for example `agent_activity` with `limit: []`) crashed the tool with `TypeError`. Nothing checked tool arguments against the tool's schema, and non-Claude providers are less strict about schemas.
+- Fix: `tools._valid_args` runs before every tool (Ask the Brain and the claude.ai connector). Extras and nulls are dropped, numbers are clamped into range, and wrong types, enums and patterns return a readable error.
+- Test nodes: `test_api_fuzz.py::test_no_brain_tool_crashes` (34 tools), `test_stress.py::test_tool_arguments_are_cleaned_or_explained`
+- Before the fix: failed with `agent_activity {limit: []}`. After the fix: exit 0, with 150 examples per tool.
+
+### TEST-BUG-009: An ID can't walk out of its API endpoint (path traversal)
+- State: covered
+- Purpose: regression protection, rule protection
+- Source: found by review on 2026-12-17. A campaign ID of `../accounts` sent the Instantly call to `/api/v2/accounts`, and a spreadsheet ID could leave the Sheets API for `/drive/v3/files`. Either way the request ran with the saved key, through a read tool or an approved action, so a model misled by an email could reach endpoints the tools were never meant to touch.
+- Fix: `app.connectors.path_id` encodes every ID as one path segment (including `/`) and refuses `.`, `..` and empty IDs. It is used in Instantly (get, pause, activate), Sheets and Gmail.
+- Test nodes: `test_connectors_http.py::test_instantly_ids_stay_one_path_segment`, `::test_dot_and_empty_ids_are_refused_before_sending`, `::test_google_ids_stay_one_path_segment`
+- Before the fix: reproduced with httpx (`/campaigns/../accounts` became `/api/v2/accounts`). After the fix: exit 0.
 
 ## 5. Manual Verification Exits
 
