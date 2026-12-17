@@ -3,6 +3,7 @@
 > This registry answers three questions: what tests exist, which rules need protecting, and where the evidence is.
 > Assets are grouped by module or workflow. The test code is the executable truth; this file holds only an index, assessments and evidence.
 > First full inventory: 2026-12-17 (258 tests collected; 257 passed, 1 skipped).
+> Coverage, 2026-12-17: backend 95% (450 passed, 1 skipped); every file at 80% or above.
 > Bug sweep, 2026-12-17: about 8,400 random requests across all 56 API routes and 150 per Brain tool found no remaining server errors. 373 passed, 1 skipped.
 > Stress pass: 2026-12-17. Now 272 tests: 271 passed and 1 skipped, in 3 full runs in a row, every file on its own, and in reverse file order (all exit 0).
 
@@ -37,6 +38,10 @@ Levels: `unit`, `integration`, `contract`, `E2E`, `smoke`. Purposes: `rule prote
 | Business Graph logic (frontend) | unit | rule protection, regression protection | none yet (run by hand, see TEST-BUG-004) | none | scratchpad bundle, not in the repo | missing (no runner) |
 | Whole API and every Brain tool under random input (56 routes, 34 tools; `FUZZ_EXAMPLES` sets the depth, default 25 per route or tool) | integration | rule protection, specialized protection | default | none (outgoing HTTP blocked, temp folders) | `backend/tests/unit/test_api_fuzz.py` | required |
 | Instantly, Luma and Slack HTTP connectors | unit | rule protection | default | `MockTransport` | `backend/tests/unit/test_connectors_http.py` | required |
+| Google connector: one-use signed sign-in state, token refresh, Sheets, Gmail and Calendar, sending blocked while off | unit | rule protection, critical path | default | `MockTransport`, temp token file | `backend/tests/unit/test_google_connector.py` | required |
+| Sign-in: Supabase token check and cache, team list, admin and approver roles, local-only bypass off on Vercel | unit | rule protection | default | `MockTransport`, faked `_sql` | `backend/tests/unit/test_auth.py` | required |
+| Server-only Supabase store: key overlay and restore, file sync both ways, path filter | unit | rule protection | default | in-memory table, temp `STATE_DIR` | `backend/tests/unit/test_private_store.py` | required |
+| Process roles, Sentry scrubbing, `/health/db` (never shows the password), DB session commit and rollback | unit | specialized protection | default | stubs, no DB connection | `backend/tests/unit/test_ops_modules.py` | required |
 | Settings safety, log redaction, shared store | unit | rule protection | default | none | `backend/tests/unit/test_settings.py`, `backend/tests/unit/test_logging.py`, `backend/tests/unit/test_shared_store.py` | required |
 | DB models and migrations (offline) | unit | rule protection | default | none | `backend/tests/unit/test_models.py`, `backend/tests/unit/test_migration.py` | required |
 | Migrations on real Postgres | integration | specialized protection | database | Postgres | `backend/tests/integration/test_migrations_db.py` | required (skipped locally) |
