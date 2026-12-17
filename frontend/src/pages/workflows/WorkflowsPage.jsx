@@ -6,6 +6,7 @@ import { useNavigate } from "react-router-dom";
 import clsx from "clsx";
 import { Copy as CopyIcon, Plus as PlusIcon, Trash2 as TrashIcon, Workflow as WorkflowIcon } from "lucide-react";
 import { Badge, ConfirmDialog, Drawer, EmptyState, PageHeader, StatStrip } from "../../components/ui.jsx";
+import { ReplyAlertsPanel } from "./ReplyAlertsPanel.jsx";
 import { ACTIONS, CATEGORIES, TEMPLATES, TRIGGERS, allSteps, createFromTemplate, deleteWorkflow, saveWorkflow, uid, useWorkflows, workflowIssues } from "../../lib/workflows.js";
 
 const when = (iso) => (iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "—");
@@ -86,6 +87,8 @@ function MyWorkflows({ onCreate }) {
 function WorkflowsPage() {
   const navigate = useNavigate();
   const [picking, setPicking] = React.useState(false);
+  const { workflows } = useWorkflows();
+  const hasSlackStep = workflows.some((w) => w.status === "published" && w.triggers?.some((t) => t.type === "reply_received") && allSteps(w).some((s) => s.type === "slack"));
   const create = async (tplId) => {
     const wf = createFromTemplate(tplId);
     await saveWorkflow(wf);
@@ -95,9 +98,10 @@ function WorkflowsPage() {
     <React.Fragment>
       <PageHeader
         title="Workflows"
-        sub="Build automations visually: triggers, conditions, delays, follow-ups, apps, webhooks and API calls."
+        sub="Build automations visually: triggers, conditions, delays, follow-ups, apps, webhooks and API calls. Turn on reply alerts below so “Reply received” workflows run on their own."
         actions={<button type="button" className="btn-primary" onClick={() => setPicking(true)}><PlusIcon size={15} />Create workflow</button>}
       />
+      <ReplyAlertsPanel hasSlackStep={hasSlackStep} />
       <MyWorkflows onCreate={() => setPicking(true)} />
       <Drawer open={picking} onClose={() => setPicking(false)} title="Create a workflow" sub="Start from a template and change anything, or start blank." width={520}>
         <div className="space-y-2">

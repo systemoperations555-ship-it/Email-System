@@ -61,6 +61,8 @@ class Settings(BaseSettings):
     # points at Supabase, else JSON files in backend/data/.
     SHARED_STORE: Literal["auto", "supabase", "local"] = "auto"
     WEBHOOK_SHARED_SECRET: SecretStr | None = None
+    # Made by the server when reply alerts are turned on (app/api/reply_alerts.py); Instantly sends it back.
+    INSTANTLY_WEBHOOK_SECRET: SecretStr | None = None
     GOOGLE_OAUTH_CLIENT_ID: str | None = None
     GOOGLE_OAUTH_CLIENT_SECRET: SecretStr | None = None
     # Where Google sends you back after "Connect with Google" (Gmail, Calendar, Sheets). Add this exact address to the OAuth client's

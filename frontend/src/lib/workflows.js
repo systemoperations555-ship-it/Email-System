@@ -55,7 +55,7 @@ const CONTACT_VARS = [
   ["contact.company", "Company"], ["contact.title", "Job title"], ["contact.city", "City"], ["contact.linkedin", "LinkedIn URL"],
 ];
 const CAMPAIGN_VARS = [["campaign.name", "Campaign name"], ["campaign.id", "Campaign ID"], ["event.name", "Event name"], ["event.date", "Event date"], ["event.link", "Event link (from Event Map)"]];
-const REPLY_VARS = [["reply.text", "Reply text"], ["reply.subject", "Reply subject"], ["reply.intent", "Reply intent"], ["reply.received_at", "Received at"]];
+const REPLY_VARS = [["reply.text", "Reply text"], ["reply.subject", "Reply subject"], ["reply.intent", "Reply intent"], ["reply.received_at", "Received at"], ["reply.link", "Open in Instantly (link)"]];
 
 /* ------------------------------------------------------------------ */
 /* Triggers                                                            */
@@ -583,6 +583,12 @@ export const TEMPLATES = [
   {
     id: "blank", label: "Start from scratch", desc: "An empty canvas. Add triggers and actions yourself.",
     make: () => build("Untitled workflow", "", [], []),
+  },
+  {
+    id: "reply_slack", label: "Reply → Slack message", desc: "Post every lead reply in a Slack channel the moment it arrives.",
+    make: () => build("Reply → Slack message", "Tells the team in Slack about every reply a person writes (out-of-office replies are left out).", [{ ...newTrigger("reply_received") }], [
+      { ...newStep("slack"), config: { channel: "#outbound", message: "New reply from {{contact.first_name}} {{contact.last_name}} ({{contact.email}}) at {{contact.company}}\nCampaign: {{campaign.name}}\nSubject: {{reply.subject}}\n\n{{reply.text}}\n\nOpen in Instantly: {{reply.link}}" } },
+    ]),
   },
   {
     id: "interested", label: "Interested reply → approved answer", desc: "Classify the reply, draft an answer, get approval, send, tell Slack.",

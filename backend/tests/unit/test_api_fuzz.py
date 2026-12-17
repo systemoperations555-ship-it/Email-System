@@ -19,7 +19,7 @@ from hypothesis import strategies as st
 from agents import skills
 from app import private_store, shared_store
 from app.ai import providers
-from app.api import integrations
+from app.api import integrations, reply_alerts
 from app.api.main import create_app
 from app.settings import get_settings
 
@@ -114,6 +114,7 @@ def _sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(providers, "MODELS_FILE", tmp_path / "models.json")
     monkeypatch.setattr(providers, "ENV_FILE", tmp_path / "p.env")
     monkeypatch.setattr(integrations, "ENV_FILE", tmp_path / "i.env")
+    monkeypatch.setattr(reply_alerts, "ENV_FILE", tmp_path / "r.env")
     monkeypatch.setattr(integrations, "CUSTOM_FILE", tmp_path / "custom.json")
     monkeypatch.setattr(skills, "BEHAVIOR_DIR", tmp_path / "behavior")
     monkeypatch.setattr(skills, "UPLOADED_DIR", tmp_path / "uploaded_skills")

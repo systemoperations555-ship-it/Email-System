@@ -76,6 +76,16 @@ async def activate_campaign(campaign_id: str) -> Any:
     return await _request("POST", f"/campaigns/{path_id(campaign_id)}/activate")
 
 
+async def create_webhook(*, name: str, url: str, event_type: str, headers: dict[str, str]) -> Any:
+    """Ask Instantly to POST each `event_type` event to `url`, with these extra headers."""
+    body = {"name": name, "target_hook_url": url, "event_type": event_type, "headers": headers}
+    return await _request("POST", "/webhooks", json=body)
+
+
+async def delete_webhook(webhook_id: str) -> Any:
+    return await _request("DELETE", f"/webhooks/{path_id(webhook_id)}")
+
+
 async def reply_to_email(sending_account: str, reply_to_uuid: str, subject: str, body: str) -> Any:
     if not get_settings().OUTBOUND_SEND_ENABLED:
         raise ConnectorError(
