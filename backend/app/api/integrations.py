@@ -22,6 +22,8 @@ from pydantic import BaseModel, Field, field_validator
 
 from agents.skills import _write_atomic
 from app import private_store
+from app.ai.providers import INTEGRATION_KEY, PROVIDER_KEY_NAMES, PROVIDERS
+from app.ai.providers import configured as provider_configured
 from app.auth import require_admin
 from app.paths import BACKEND_DIR, ON_VERCEL, STATE_DIR
 from app.settings import get_settings
@@ -33,8 +35,17 @@ ENV_FILE = BACKEND_DIR / ".env"
 MAX_CUSTOM = 50
 # Only key-like variable names, so this endpoint can't be used to probe arbitrary environment variables.
 KEY_ENV = re.compile(r"^[A-Z][A-Z0-9_]{1,60}_(KEY|TOKEN|SECRET)$")
-BUILTIN_KEYS = {"claude", "instantly", "luma", "google", "slack", "database", "storage"}
-# Keys the Integrations page may set for the built-in services.
+BUILTIN_KEYS = {
+    "claude",
+    "instantly",
+    "luma",
+    "google",
+    "slack",
+    "database",
+    "storage",
+    *INTEGRATION_KEY.values(),
+}
+# Keys the Integrations page may set for the built-in services (AI providers included: app/ai/providers.py).
 BUILTIN_KEY_NAMES = {
     "ANTHROPIC_API_KEY",
     "INSTANTLY_API_KEY",
@@ -42,6 +53,7 @@ BUILTIN_KEY_NAMES = {
     "GOOGLE_OAUTH_CLIENT_ID",
     "GOOGLE_OAUTH_CLIENT_SECRET",
     "SLACK_BOT_TOKEN",
+    *PROVIDER_KEY_NAMES,
 }
 
 Category = Literal[
@@ -141,6 +153,11 @@ async def list_integrations() -> list[IntegrationStatus]:
         ),
         IntegrationStatus(key="slack", configured=s.SLACK_BOT_TOKEN is not None),
         IntegrationStatus(key="database", configured=bool(s.DATABASE_URL)),
+        *(
+            IntegrationStatus(key=INTEGRATION_KEY[p], configured=provider_configured(p))
+            for p in PROVIDERS
+            if p != "anthropic"
+        ),
     ]
 
 

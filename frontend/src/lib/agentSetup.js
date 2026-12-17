@@ -32,6 +32,10 @@ export function useAgentSetup() {
     return () => { alive = false; };
   }, [version]);
   const reload = React.useCallback(() => setVersion((v) => v + 1), []);
+  React.useEffect(() => {
+    window.addEventListener("fnf:agents-refresh", reload);
+    return () => window.removeEventListener("fnf:agents-refresh", reload);
+  }, [reload]);
   return { ...state, reload };
 }
 
@@ -94,3 +98,21 @@ export async function removeSkill(agentKey, name) {
   }
   if (!r.ok) throw new Error(await errorText(r));
 }
+
+/* ---------------------------------------------------------------- models (Agent Setup → Model) */
+
+/** Choose the AI model an agent runs on. provider: anthropic, openai, gemini, deepseek, … */
+export const setAgentModel = (agentKey, provider, model) => send(`${BASE}/api/agents/${encodeURIComponent(agentKey)}/model`, "PUT", { provider, model });
+
+/** Back to the default model (Claude). */
+export const resetAgentModel = (agentKey) => send(`${BASE}/api/agents/${encodeURIComponent(agentKey)}/model`, "DELETE");
+
+/** Every AI provider and whether its key is saved: [{ key, name, vendor, configured, docs, integration }]. */
+export const listProviders = () => send(`${BASE}/api/ai/providers`, "GET");
+
+/** The models a provider's saved key can use: [{ id, name }]. */
+export const listModels = (provider) => send(`${BASE}/api/ai/providers/${encodeURIComponent(provider)}/models`, "GET");
+
+/* Anything that changes agents (the Brain's setup tools included) fires this so open pages reload. */
+export const AGENTS_REFRESH_EVENT = "fnf:agents-refresh";
+export const refreshAgents = () => window.dispatchEvent(new Event(AGENTS_REFRESH_EVENT));

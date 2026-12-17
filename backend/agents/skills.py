@@ -21,6 +21,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -160,7 +161,7 @@ def _check_content(description: str, body: str) -> tuple[str, str]:
     hit = FORBIDDEN_IN_SKILLS.search(body)
     if hit:
         raise SkillError(
-            f"Skills can't contain links, dates or prices (found \"{hit.group(0)}\"). "
+            f'Skills can\'t contain links, dates or prices (found "{hit.group(0)}"). '
             "Messages to leads are blocked if they include them, so use placeholders such as {{EVENT_LINK}}."
         )
     return description, body
@@ -173,7 +174,9 @@ def validate_skill_text(text: str) -> Skill:
     meta, body = parse_skill(text)
     name = meta.get("name", "")
     if not _NAME.match(name) or len(name) > 64:
-        raise SkillError("The name in the frontmatter must be lowercase words joined by hyphens, like my-skill.")
+        raise SkillError(
+            "The name in the frontmatter must be lowercase words joined by hyphens, like my-skill."
+        )
     if (SKILLS_DIR / name / "SKILL.md").is_file():
         raise SkillError(f"{name} is a built-in skill. Pick another name, or edit {name} on the Skills page.")
     description, body = _check_content(meta.get("description", ""), body)
@@ -246,7 +249,9 @@ def load_uploaded_skill(name: str) -> Skill:
     if not path.is_file():
         raise SkillError(f"skill not found: {name}")
     meta, body = parse_skill(path.read_text(encoding="utf-8"))
-    return Skill(name, meta.get("description", ""), body, f"agents/uploaded_skills/{name}/SKILL.md", uploaded=True)
+    return Skill(
+        name, meta.get("description", ""), body, f"agents/uploaded_skills/{name}/SKILL.md", uploaded=True
+    )
 
 
 def resolve_skill(name: str, include_edits: bool = True) -> Skill:
@@ -272,7 +277,11 @@ def uploaded_assignments() -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for agent, names in raw.items() if isinstance(raw, dict) else []:
         if isinstance(names, list):
-            out[agent] = [n for n in names if isinstance(n, str) and _NAME.match(n) and (UPLOADED_DIR / n / "SKILL.md").is_file()]
+            out[agent] = [
+                n
+                for n in names
+                if isinstance(n, str) and _NAME.match(n) and (UPLOADED_DIR / n / "SKILL.md").is_file()
+            ]
     return out
 
 
@@ -282,7 +291,15 @@ def _write_atomic(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
-        os.replace(tmp, path)
+        for attempt in range(20):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                # Windows refuses to replace a file another reader has open for a moment; Linux never does.
+                if attempt == 19:
+                    raise
+                time.sleep(0.005 * (attempt + 1))
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -304,7 +321,9 @@ def add_uploaded_skill(agent: str, text: str, builtin: tuple[str, ...]) -> Skill
     if skill.name in builtin:
         raise SkillError(f"{agent} already has the built-in skill {skill.name}.")
     if skill.name not in names and len(names) >= MAX_UPLOADED_PER_AGENT:
-        raise SkillError(f"An agent can have at most {MAX_UPLOADED_PER_AGENT} uploaded skills. Remove one first.")
+        raise SkillError(
+            f"An agent can have at most {MAX_UPLOADED_PER_AGENT} uploaded skills. Remove one first."
+        )
     meta_desc = _frontmatter_value(skill.description.replace("\n", " "))
     content = f"---\nname: {skill.name}\ndescription: {meta_desc}\n---\n\n{skill.body}\n"
     # Uploaded skills are stored by name and can be shared. Never let one agent's upload silently

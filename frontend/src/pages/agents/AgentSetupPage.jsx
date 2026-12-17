@@ -9,12 +9,12 @@
   Behavior edits are saved by the backend (agents/behavior/<key>.md) and used on the agent's next run.
 */
 import React from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import clsx from "clsx";
-import { Bot as BotIcon, Check as CheckIcon, Copy as CopyIcon, Crown as CrownIcon, FileText as FileTextIcon, LayoutGrid as LayoutGridIcon, ListChecks as ListChecksIcon, LoaderCircle as LoaderIcon, MessageSquareText as BehaviorIcon, Puzzle as PuzzleIcon, RotateCcw as RotateCcwIcon, Trash2 as TrashIcon, Upload as UploadIcon, TriangleAlert as AlertIcon, Save as SaveIcon, ShieldCheck as ShieldIcon, Sparkles as SparklesIcon, Wrench as WrenchIcon } from "lucide-react";
+import { Bot as BotIcon, Check as CheckIcon, Copy as CopyIcon, Cpu as CpuIcon, Crown as CrownIcon, FileText as FileTextIcon, LayoutGrid as LayoutGridIcon, ListChecks as ListChecksIcon, LoaderCircle as LoaderIcon, MessageSquareText as BehaviorIcon, Puzzle as PuzzleIcon, RotateCcw as RotateCcwIcon, Trash2 as TrashIcon, Upload as UploadIcon, TriangleAlert as AlertIcon, Save as SaveIcon, ShieldCheck as ShieldIcon, Sparkles as SparklesIcon, Wrench as WrenchIcon } from "lucide-react";
 import { Badge, ConfirmDialog, Drawer, KeyValues, PageHeader } from "../../components/ui.jsx";
 import { BASE } from "../../lib/brain.js";
-import { ACCESS, KIND_LABEL, removeSkill, resetBehavior, saveBehavior, uploadSkill, useAgentSetup } from "../../lib/agentSetup.js";
+import { ACCESS, KIND_LABEL, listModels, listProviders, refreshAgents, removeSkill, resetAgentModel, resetBehavior, saveBehavior, setAgentModel, uploadSkill, useAgentSetup } from "../../lib/agentSetup.js";
 const GROUPS = [["head", "Head"], ["specialist", "Specialists"], ["assistant", "Assistants"]];
 const KIND_ICON = { head: CrownIcon, specialist: BotIcon, assistant: SparklesIcon };
 const ACCESS_ORDER = ["read", "write", "send", "delegate", "human", "report"];
@@ -126,10 +126,120 @@ function ReplyMode() {
   );
 }
 
-function Overview({ a }) {
+/* Which AI model the agent runs on: any connected provider (Claude by default). PUT needs an admin. */
+function ModelPicker({ a, online, onChanged }) {
+  const current = a.model_choice ?? { provider: "anthropic", model: a.limits.model, custom: false };
+  const [providers, setProviders] = React.useState(null);
+  const [provider, setProvider] = React.useState(current.provider);
+  const [models, setModels] = React.useState({ list: [], loading: false, error: "" });
+  const [model, setModel] = React.useState(current.model);
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const [saved, setSaved] = React.useState(false);
+
+  React.useEffect(() => { setProvider(current.provider); setModel(current.model); setSaved(false); setError(""); }, [a.key, current.provider, current.model]);
+  React.useEffect(() => {
+    if (!online) return;
+    let alive = true;
+    listProviders().then((p) => alive && setProviders(p), (e) => alive && setError(e.message));
+    return () => { alive = false; };
+  }, [online]);
+  const connected = providers?.find((p) => p.key === provider)?.configured;
+  React.useEffect(() => {
+    if (!online || !connected) { setModels({ list: [], loading: false, error: "" }); return; }
+    let alive = true;
+    setModels({ list: [], loading: true, error: "" });
+    listModels(provider).then(
+      (list) => alive && setModels({ list, loading: false, error: "" }),
+      (e) => alive && setModels({ list: [], loading: false, error: e.message }),
+    );
+    return () => { alive = false; };
+  }, [online, provider, connected]);
+
+  const pickProvider = (p) => {
+    if (p.key === provider) return;
+    setProvider(p.key); setSaved(false); setError("");
+    setModel(p.key === current.provider ? current.model : "");
+  };
+  const dirty = provider !== current.provider || model.trim() !== current.model;
+  const save = async () => {
+    setBusy(true); setError("");
+    try { await setAgentModel(a.key, provider, model.trim()); setSaved(true); onChanged?.(); refreshAgents(); } catch (e) { setError(e.message); }
+    setBusy(false);
+  };
+  const reset = async () => {
+    setBusy(true); setError("");
+    try { await resetAgentModel(a.key); setSaved(true); onChanged?.(); refreshAgents(); } catch (e) { setError(e.message); }
+    setBusy(false);
+  };
+  const integrationKey = (key) => (key === "anthropic" ? "claude" : key);
+  const inList = models.list.some((m) => m.id === model);
+
+  return (
+    <Block icon={CpuIcon} title="Model" hint="The AI model this agent thinks with. Connect more providers on the Integrations page; the change applies from the agent's next run. Only admins can change it.">
+      {!online ? (
+        <p className="text-sm text-sub">Runs on <span className="font-mono text-xs">{current.model}</span>. Start the backend to change it.</p>
+      ) : (
+        <div className="space-y-3">
+          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="AI provider">
+            {(providers ?? []).map((p) => {
+              const on = p.key === provider;
+              return (
+                <button
+                  type="button" role="radio" aria-checked={on} key={p.key} disabled={busy} onClick={() => pickProvider(p)}
+                  title={p.configured ? `${p.name} is connected` : `${p.name} isn't connected yet`}
+                  className={clsx("inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[13px] transition-colors disabled:opacity-60", on ? "border-accent bg-accent/[0.07] text-accent font-medium" : "border-line hover:border-sub", !p.configured && !on && "text-sub")}
+                >
+                  <span className={clsx("h-1.5 w-1.5 rounded-full", p.configured ? "bg-emerald-500" : "bg-sub/40")} />{p.name}
+                </button>
+              );
+            })}
+            {!providers && !error && <span className="inline-flex items-center gap-1.5 text-xs text-sub"><LoaderIcon size={13} className="animate-spin" />Loading providers…</span>}
+          </div>
+
+          {providers && !connected ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-[11px] bg-muted/70 px-3 py-2.5 text-sm">
+              <span className="text-sub">{providers.find((p) => p.key === provider)?.name} isn't connected yet.</span>
+              <Link className="btn !h-8" to={`/settings/integrations?focus=${integrationKey(provider)}`}>Connect it</Link>
+            </div>
+          ) : providers && (
+            <div className="grid gap-2 sm:grid-cols-[1fr_auto] items-start">
+              <div className="min-w-0">
+                <label className="text-xs text-sub" htmlFor="agent-model">Model id</label>
+                <input
+                  id="agent-model" className="input mt-1 font-mono text-[13px]" list="agent-model-list" value={model} disabled={busy}
+                  placeholder={models.loading ? "Loading models…" : "Pick or type a model id"}
+                  onChange={(e) => { setModel(e.target.value); setSaved(false); }}
+                />
+                <datalist id="agent-model-list">{models.list.map((m) => <option key={m.id} value={m.id}>{m.name !== m.id ? m.name : null}</option>)}</datalist>
+                <p className="mt-1 text-xs text-sub">
+                  {models.loading ? "Asking the provider which models this key can use…"
+                    : models.error ? models.error
+                    : models.list.length ? `${models.list.length} models available to this key${model && !inList ? " · this id isn't in the list, check it's spelled right" : ""}.`
+                    : "Type the model id the provider gives you."}
+                </p>
+              </div>
+              <div className="flex gap-2 sm:mt-5">
+                <button type="button" className="btn btn-primary" disabled={busy || !dirty || !model.trim()} onClick={save}>
+                  {busy ? <LoaderIcon size={14} className="animate-spin" /> : <SaveIcon size={14} />}Save
+                </button>
+                {current.custom && <button type="button" className="btn" disabled={busy} onClick={reset} title="Back to Claude"><RotateCcwIcon size={14} />Default</button>}
+              </div>
+            </div>
+          )}
+          {saved && !dirty && <p className="flex items-center gap-1.5 text-xs text-success"><CheckIcon size={13} />Saved. {a.name} uses {current.model} from its next run.</p>}
+          {error && <p className="text-xs text-danger">{error}</p>}
+        </div>
+      )}
+    </Block>
+  );
+}
+
+function Overview({ a, online, onChanged }) {
   return (
     <div>
       {a.key === "reply_agent" && <ReplyMode />}
+      <ModelPicker a={a} online={online} onChanged={onChanged} />
       <Block icon={BotIcon} title="Role"><p className="text-sm leading-relaxed">{a.role}</p></Block>
       <Block icon={ListChecksIcon} title="What it does" hint="The jobs this agent is responsible for.">
         <ul className="space-y-1.5">
@@ -147,7 +257,7 @@ function Overview({ a }) {
       <Block icon={ShieldIcon} title="Run limits" hint="Hard limits enforced in code on every run.">
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {[
-            ["Model", a.limits.model.replace("claude-", "")],
+            ["Model", (a.model_choice?.model ?? a.limits.model).replace("claude-", "")],
             ["Max turns", a.limits.max_turns],
             ["Budget per run", usd(a.limits.max_budget_usd)],
             ["Time limit", `${Math.round(a.limits.wall_clock_s)} s`],
@@ -419,7 +529,7 @@ function AgentSetupPage() {
             <div className="flex-1 min-w-0">
               <h2 className="text-[19px] font-semibold leading-tight">{a.name}</h2>
               <div className="text-sm text-sub mt-0.5">
-                {KIND_LABEL[a.kind]}{a.preview_of && <> · preview of {a.preview_of.replace("_", " ")}</>} · <span className="font-mono text-xs">{a.limits.model}</span>
+                {KIND_LABEL[a.kind]}{a.preview_of && <> · preview of {a.preview_of.replace("_", " ")}</>} · <span className="font-mono text-xs">{a.model_choice?.model ?? a.limits.model}</span>
               </div>
             </div>
             <Badge tone={a.status === "live" ? "good" : "neutral"}>{a.status === "live" ? "Live" : `Planned · ${a.milestone}`}</Badge>
@@ -440,7 +550,7 @@ function AgentSetupPage() {
             })}
           </nav>
           <div className="p-5" role="tabpanel">
-            {section === "overview" && <Overview a={a} />}
+            {section === "overview" && <Overview a={a} online={source === "live"} onChanged={reload} />}
             {section === "behavior" && <Behavior a={a} key={a.key} online={source === "live"} onChanged={reload} />}
             {section === "tools" && <ToolPermissions a={a} />}
             {section === "skills" && <Skills a={a} onOpen={setSkill} online={source === "live"} onChanged={reload} />}

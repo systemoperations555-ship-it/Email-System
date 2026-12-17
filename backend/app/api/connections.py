@@ -10,12 +10,13 @@ Nothing here returns a key.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any
 
 import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from app.ai import providers
 from app.connectors import ConnectorError, instantly
 from app.settings import get_settings
 
@@ -116,6 +117,23 @@ async def _test_instantly() -> TestOut:
     return TestOut(ok=True, detail=f"Key works. {n} campaign{'' if n == 1 else 's'} found.")
 
 
+async def _test_provider(provider: str) -> TestOut:
+    """Any other AI provider: ask it which models the saved key can use (costs nothing)."""
+    name = providers.PROVIDERS[provider].name
+    try:
+        models = await providers.list_models(provider)
+    except providers.ProviderUnavailable as exc:
+        return TestOut(ok=False, detail=str(exc))
+    n = len(models)
+    return TestOut(ok=True, detail=f"Key works. {name} offers {n} model{'' if n == 1 else 's'} to this key.")
+
+
 @router.post("/{service}/test")
-async def test_connection(service: Literal["claude", "instantly"]) -> TestOut:
-    return await (_test_claude() if service == "claude" else _test_instantly())
+async def test_connection(service: str) -> TestOut:
+    if service == "claude":
+        return await _test_claude()
+    if service == "instantly":
+        return await _test_instantly()
+    if service in providers.PROVIDERS and service != "anthropic":
+        return await _test_provider(service)
+    raise HTTPException(422, f"There is no connection test for {service}.")

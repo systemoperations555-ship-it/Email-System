@@ -45,6 +45,8 @@ Each call runs with no tools, no file access and a cost cap, and the backend nev
 
 ## Tests
 
+What the tests protect, the gaps and the manual checks are listed in [TESTS.md](TESTS.md).
+
 ```powershell
 cd backend;  $env:PYTHONPATH="."; .\.venv\Scripts\python -m pytest -q
 cd frontend; npm run build

@@ -1,120 +1,21 @@
 import React from "react";
-import { Link, useSearchParams } from "react-router-dom";
-import { CheckCircle2 as CheckIcon, CornerDownRight as CornerDownRightIcon, History as HistoryIcon, RotateCcw as RotateCcwIcon, Sparkles as SparklesIcon, Wrench as WrenchIcon } from "lucide-react";
-import { _Component14 as RefChip } from "../../components/shared.jsx";
-import { PageHeader, ProvBadge } from "../../components/ui.jsx";
+import { useSearchParams } from "react-router-dom";
+import { History as HistoryIcon, RotateCcw as RotateCcwIcon, Sparkles as SparklesIcon } from "lucide-react";
+import { BrainAnswer, SUGGESTIONS, claudeAnswer } from "../../components/brain/BrainAnswer.jsx";
+import { PageHeader } from "../../components/ui.jsx";
 import { AskField, BrainOrb, NeedChips, greeting } from "../../components/fx.jsx";
 import { Pg, _D } from "../../lib/core.js";
 import { aiStatusHint, askBrain, useAiStatus } from "../../lib/ai.js";
-import { ACTION_LABELS, TOOL_LABELS, ago, useShared } from "../../lib/brain.js";
+import { ago, useShared } from "../../lib/brain.js";
 import { CONVERSATIONS } from "../outreach/OutreachInboxPage.jsx";
 import { awaitingApproval } from "../home/HomePage.jsx";
 
 /* The Brain answers through Claude on the backend. It looks up live Instantly, Luma and Google Sheets data,
    every agent's setup and activity, and its own memory; actions it proposes wait in the Approval Center. */
-const SUGGESTIONS = [
-  "How is cold email doing?",
-  "Which campaign is performing best?",
-  "Any deliverability problems?",
-  "Who replied and is interested?",
-  "What follow-ups are due?",
-  "What needs my approval?",
-];
 
 /* Same rule the Overview uses for "follow-ups due": not completed, and due within 24 h or flagged. */
 const isFollowUpDue = (item, now = Date.now()) =>
   item.status !== "completed" && (new Date(item.nextAt).getTime() <= now + 86400000 || item.status === "needs_attention");
-
-/* Claude answers in plain text: lines starting with "-" or "•" become a list, the rest paragraphs. */
-function claudeAnswer({ text, model, tools = [], actions = [] }) {
-  const blocks = [];
-  for (const line of text.split(/\n+/).map((l) => l.trim()).filter(Boolean)) {
-    const item = line.match(/^[-•*]\s+(.*)/);
-    const last = blocks[blocks.length - 1];
-    if (item) {
-      if (last?.type === "list") last.items.push({ text: item[1] });
-      else blocks.push({ type: "list", items: [{ text: item[1] }] });
-    } else blocks.push({ type: "p", text: line });
-  }
-  const used = [...new Set(tools.map((t) => TOOL_LABELS[t] ?? t))];
-  return { title: `Claude · ${model}`, blocks, refs: [], used, queued: actions, followups: SUGGESTIONS.slice(0, 3) };
-}
-
-function BrainAnswer({ answer, onAsk }) {
-  return (
-    <div className="space-y-3 min-w-0">
-      <h3 className="text-[15px] font-semibold text-ink leading-snug">{answer.title}</h3>
-      {answer.blocks.map((block, i) =>
-        block.type === "p" ? (
-          <p className="text-[14px] leading-relaxed text-ink" key={i}>{block.text}</p>
-        ) : block.type === "metrics" ? (
-          <div className="grid grid-cols-2 md:grid-cols-3 gap-2" key={i}>
-            {block.items.map((m, j) => (
-              <div className="rounded-[10px] bg-muted/70 px-3 py-2.5 min-w-0" key={j}>
-                <div className="flex items-start justify-between gap-2 text-[12px] text-sub">
-                  <span className="truncate" title={m.label}>{m.label}</span>
-                  <ProvBadge prov={m.prov} compact />
-                </div>
-                <div className="num text-[15px] font-semibold text-ink mt-0.5">{m.value}</div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <ul className="space-y-1.5" key={i}>
-            {block.items.map((item, j) => (
-              <li className="text-[14px] flex gap-2 items-start" key={j}>
-                <span className="mt-0.5 shrink-0">
-                  {item.prov ? <ProvBadge prov={item.prov} compact /> : <span className="block h-1.5 w-1.5 mt-1.5 rounded-full bg-sub/60" aria-hidden="true" />}
-                </span>
-                <span>{item.text}</span>
-              </li>
-            ))}
-          </ul>
-        )
-      )}
-      {answer.queued?.length > 0 && (
-        <div className="rounded-[12px] border border-amber-500/30 bg-amber-500/10 px-3.5 py-3">
-          <div className="text-[13px] font-semibold text-ink flex items-center gap-1.5">
-            <CheckIcon size={14} className="text-amber-600" aria-hidden="true" />
-            {answer.queued.length === 1 ? "1 action is waiting for your approval" : `${answer.queued.length} actions are waiting for your approval`}
-          </div>
-          <ul className="mt-1.5 space-y-1 text-[13px] text-sub">
-            {answer.queued.map((a) => <li key={a.id}><span className="font-medium text-ink">{ACTION_LABELS[a.kind] ?? a.label}</span> · {a.reason}</li>)}
-          </ul>
-          <Link to="/dashboard/approvals?view=agents" className="btn !py-1 !text-xs mt-2.5 text-accent">Review in the Approval Center</Link>
-        </div>
-      )}
-      {answer.used?.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-sub">
-          <WrenchIcon size={12} aria-hidden="true" />
-          <span>Looked at</span>
-          {answer.used.map((u) => <span key={u} className="rounded-full bg-muted px-2 py-0.5 text-ink/80">{u}</span>)}
-        </div>
-      )}
-      {answer.refs.length > 0 && (
-        <div className="pt-1">
-          <div className="text-[12px] font-medium text-sub mb-1.5">Sources and references</div>
-          <div className="flex flex-wrap gap-1.5">
-            {answer.refs.map((r, i) => <RefChip r={r} key={i} />)}
-          </div>
-        </div>
-      )}
-      {(answer.actions?.length > 0 || answer.followups.length > 0) && (
-        <div className="flex flex-wrap gap-1.5 pt-1">
-          {answer.actions?.map((a) => (
-            <Link to={a.to} className="btn !py-1 !text-xs text-accent" key={a.to}>{a.label}</Link>
-          ))}
-          {answer.followups.map((f) => (
-            <button type="button" onClick={() => onAsk(f)} className="need-chip !min-h-0 !py-1 !text-[12.5px]" key={f}>
-              <CornerDownRightIcon size={13} className="text-sub" aria-hidden="true" />
-              {f}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
 
 function BrainPage() {
   const [params, setParams] = useSearchParams();
@@ -131,6 +32,9 @@ function BrainPage() {
   const ask = async (text) => {
     if (!text.trim()) return;
     const followUp = messages.length > 0;
+    const history = messages
+      .filter((m) => m.role === "user" || (m.role === "brain" && m.answer?.raw))
+      .map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: m.role === "user" ? m.text : m.answer.raw }));
     setMessages((m) => [...m, { role: "user", text }]);
     setThinking(true);
     setDraft("");
@@ -138,10 +42,10 @@ function BrainPage() {
     let answer;
     if (ai.state === "ready") {
       try {
-        answer = claudeAnswer(await askBrain(text, followUp));
+        answer = claudeAnswer(await askBrain(text, followUp, null, history));
       } catch (e) {
         const fallback = local();
-        answer = { ...fallback, title: "Claude could not answer", blocks: [{ type: "p", text: e.message }] };
+        answer = { ...fallback, title: `${ai.providerName ?? "The Brain"} could not answer`, blocks: [{ type: "p", text: e.message }] };
       }
     } else {
       await new Promise((r) => setTimeout(r, 450));

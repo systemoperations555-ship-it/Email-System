@@ -9,6 +9,7 @@ nothing here sends or changes anything outside this app by itself.
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -72,12 +73,14 @@ def _agent_detail(key: str) -> dict[str, Any]:
 
 
 def _integrations() -> dict[str, Any]:
+    from app.ai import providers
     from app.api.integrations import _key_is_set, _load
     from app.settings import get_settings
 
     s = get_settings()
     return {
         "claude": s.ANTHROPIC_API_KEY is not None,
+        "ai_providers": {p["name"]: p["configured"] for p in providers.providers_status()},
         "instantly": s.INSTANTLY_API_KEY is not None,
         "luma": s.LUMA_API_KEY is not None,
         "google": google.status()["services"],
@@ -106,7 +109,14 @@ def _guard(fn: Handler) -> Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
     return run
 
 
-def build_tools() -> list[Tool]:
+def build_tools(admin: bool = False, proposals: list[dict[str, Any]] | None = None) -> list[Tool]:
+    """The Brain's tools. `admin=True` adds the setup tools (skills, agent instructions, agent models); they
+    are never given to the Claude connector (app/api/mcp.py) or to a non-admin.
+
+    Setup tools that change something only propose the change: it is appended to `proposals` and applies when
+    the admin clicks Approve in the chat (POST /api/ai/setup/apply → apply_setup_change)."""
+    if admin and proposals is None:
+        proposals = []
     specs: list[tuple[str, str, dict[str, Any], Handler]] = []
 
     def add(name: str, description: str, schema: dict[str, Any]) -> Callable[[Handler], Handler]:
@@ -323,4 +333,340 @@ def build_tools() -> list[Tool]:
     async def _list_approvals(a: dict[str, Any]) -> Any:
         return (await approvals.approvals(a.get("status")))[:30]
 
+    if admin:
+        _add_setup_tools(add, proposals)
     return [Tool(name, desc, schema, _guard(fn)) for name, desc, schema, fn in specs]
+
+
+# ---------------------------------------------------------------- setup tools (admins only)
+
+SKILL_NAME = {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 64}
+
+
+def _agent_key(key: str) -> str:
+    from agents.registry import BY_KEY
+
+    if key not in BY_KEY:
+        raise ValueError(f"unknown agent {key!r}; use one of {', '.join(BY_KEY)}")
+    return key
+
+
+async def _log_change(summary: str) -> None:
+    try:
+        await store.record_activity("brain", "setup", summary[:300], tools=["setup"])
+    except StoreError:
+        pass  # the change itself is saved; only the log line is missing
+
+
+SETUP_WRITE_TOOLS = frozenset(
+    {
+        "create_skill",
+        "update_skill",
+        "reset_skill",
+        "assign_skill",
+        "unassign_skill",
+        "update_agent_instructions",
+        "reset_agent_instructions",
+        "set_agent_model",
+    }
+)
+
+
+def describe_change(tool: str, a: dict[str, Any]) -> str:
+    """One line a person can approve: what the setup change does."""
+    from agents.registry import BY_KEY
+
+    def agent(k: Any) -> str:
+        d = BY_KEY.get(str(k))
+        return getattr(d, "name", None) or str(k)
+
+    name = a.get("name", "")
+    lines = {
+        "create_skill": lambda: (
+            f"Add a new skill “{name}” to {', '.join(agent(k) for k in a.get('agents') or [])}"
+        ),
+        "update_skill": lambda: f"Change the skill “{name}”",
+        "reset_skill": lambda: f"Reset the skill “{name}” to its original text",
+        "assign_skill": lambda: f"Give the skill “{name}” to {agent(a.get('agent'))}",
+        "unassign_skill": lambda: f"Take the skill “{name}” away from {agent(a.get('agent'))}",
+        "update_agent_instructions": lambda: f"Replace the instructions of {agent(a.get('agent'))}",
+        "reset_agent_instructions": lambda: f"Bring back the default instructions of {agent(a.get('agent'))}",
+        "set_agent_model": lambda: f"Run {agent(a.get('agent'))} on {a.get('provider')} · {a.get('model')}",
+    }
+    return lines[tool]() if tool in lines else tool
+
+
+def _check_args(schema: dict[str, Any], a: dict[str, Any]) -> None:
+    """The shape checks the model's tool call gets, for a change sent back by the browser to be applied."""
+    props = schema.get("properties", {})
+    for k in schema.get("required", []):
+        if k not in a:
+            raise ValueError(f"{k} is missing")
+    for k, v in a.items():
+        if k not in props:
+            raise ValueError(f"unexpected field {k}")
+        rule = props[k]
+        want = rule.get("type")
+        if want == "string" and not isinstance(v, str):
+            raise ValueError(f"{k} must be text")
+        if want == "array" and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
+            raise ValueError(f"{k} must be a list of names")
+        if "enum" in rule and v not in rule["enum"]:
+            raise ValueError(f"{k} must be one of {', '.join(map(str, rule['enum']))}")
+        if want == "array" and len(v) < rule.get("minItems", 0):
+            raise ValueError(f"{k} needs at least {rule['minItems']}")
+
+
+async def apply_setup_change(tool: str, args: dict[str, Any]) -> Any:
+    """Apply a setup change the admin approved in the chat. Raises ValueError when it can't be applied."""
+    if tool not in SETUP_WRITE_TOOLS:
+        raise ValueError(f"{tool} is not a setup change")
+    found: dict[str, tuple[dict[str, Any], Handler]] = {}
+
+    def add(name: str, _description: str, schema: dict[str, Any]) -> Callable[[Handler], Handler]:
+        def deco(fn: Handler) -> Handler:
+            found[name] = (schema, fn)
+            return fn
+
+        return deco
+
+    _add_setup_tools(add, None)
+    schema, fn = found[tool]
+    _check_args(schema, args)
+    return await fn(args)
+
+
+def _add_setup_tools(
+    add: Callable[..., Callable[[Handler], Handler]], proposals: list[dict[str, Any]] | None
+) -> None:
+    """Register the setup tools. With `proposals` (a Brain chat), the tools that change something only record
+    a proposal for the admin to approve; with None (apply_setup_change), they make the change."""
+    from agents import skills as sk
+    from agents.registry import BY_KEY, DEFINITIONS, default_prompt, prompt_for, skills_for
+    from app.ai import providers
+
+    def skill_error(fn: Handler) -> Handler:
+        async def run(a: dict[str, Any]) -> Any:
+            try:
+                return await fn(a)
+            except (sk.SkillError, providers.ModelChoiceError) as exc:
+                raise ValueError(str(exc)) from exc
+
+        return run
+
+    def precheck(a: dict[str, Any]) -> None:
+        """Catch the obvious mistakes while the model can still fix them."""
+        for k in [a.get("agent"), *(a.get("agents") or [])]:
+            if k is not None:
+                _agent_key(k)
+        p = a.get("provider")
+        if p is not None and not providers.configured(p):
+            raise ValueError(
+                f"{providers.PROVIDERS[p].name} is not connected; add its key on the Integrations page first"
+            )
+
+    def write(name: str, description: str, schema: dict[str, Any]) -> Callable[[Handler], Handler]:
+        def deco(fn: Handler) -> Handler:
+            real = skill_error(fn)
+            if proposals is None:
+                return add(name, description, schema)(real)
+
+            async def propose(a: dict[str, Any]) -> Any:
+                _check_args(schema, a)  # the same checks Approve runs, so no card can fail on its shape
+                precheck(a)
+                pid = uuid.uuid4().hex[:12]
+                proposals.append({"id": pid, "tool": name, "args": a, "summary": describe_change(name, a)})
+                return {
+                    "proposed": pid,
+                    "status": "Waiting for the admin to click Approve in this chat. Nothing has changed yet.",
+                }
+
+            add(
+                name,
+                description + " This proposes the change; it applies when the admin approves it.",
+                schema,
+            )(propose)
+            return real
+
+        return deco
+
+    @add(
+        "list_skills",
+        "Every skill (built-in and added), its description and which agents use it.",
+        _schema({}),
+    )
+    async def _list_skills(a: dict[str, Any]) -> Any:
+        used: dict[str, list[str]] = {}
+        for d in DEFINITIONS:
+            for n in skills_for(d.key):
+                used.setdefault(n, []).append(d.key)
+        names = set(sk.available_skills()) | set(used)
+        out = []
+        for n in sorted(names):
+            try:
+                s = sk.resolve_skill(n)
+            except sk.SkillError:
+                continue
+            out.append(
+                {
+                    "name": n,
+                    "description": s.description,
+                    "built_in": not s.uploaded,
+                    "edited": s.edited,
+                    "agents": used.get(n, []),
+                }
+            )
+        return out
+
+    @write(
+        "create_skill",
+        "Add a new skill and give it to one or more agents. name: lowercase-words-with-hyphens. description: "
+        "what "
+        "it is for and when to use it (one or two sentences). body: the full instructions in Markdown. No "
+        "links, "
+        "dates or prices in the body (use placeholders like {{EVENT_LINK}}).",
+        _schema(
+            {
+                "name": SKILL_NAME,
+                "description": STR,
+                "body": STR,
+                "agents": {"type": "array", "items": STR, "minItems": 1},
+            },
+            ("name", "description", "body", "agents"),
+        ),
+    )
+    async def _create_skill(a: dict[str, Any]) -> Any:
+        agents = [_agent_key(k) for k in a["agents"]]
+        desc = " ".join(str(a["description"]).split())
+        front = f"---\nname: {a['name']}\ndescription: {sk._frontmatter_value(desc)}\n---\n\n"
+        text = front + a["body"].strip() + "\n"
+        for k in agents:
+            sk.add_uploaded_skill(k, text, BY_KEY[k].skills)
+        await _log_change(f"Added skill {a['name']} to {', '.join(agents)}")
+        return {"created": a["name"], "agents": agents}
+
+    @write(
+        "update_skill",
+        "Change a skill's description and instructions (built-in or added). Read it first with get_skill. "
+        "For a "
+        "built-in skill the original stays and reset_skill brings it back.",
+        _schema({"name": SKILL_NAME, "description": STR, "body": STR}, ("name", "description", "body")),
+    )
+    async def _update_skill(a: dict[str, Any]) -> Any:
+        s = sk.edit_skill(a["name"], a["description"], a["body"])
+        await _log_change(f"Changed skill {s.name}")
+        return {"updated": s.name, "built_in": not s.uploaded, "edited": s.edited}
+
+    @write(
+        "reset_skill",
+        "Undo every change to a built-in skill so its original text applies again.",
+        _schema({"name": SKILL_NAME}, ("name",)),
+    )
+    async def _reset_skill(a: dict[str, Any]) -> Any:
+        sk.load_skill(a["name"])  # only built-in skills have an original
+        sk.reset_skill_edit(a["name"])
+        await _log_change(f"Reset skill {a['name']} to its original")
+        return {"reset": a["name"]}
+
+    @write(
+        "assign_skill",
+        "Give an existing added skill to another agent.",
+        _schema({"name": SKILL_NAME, "agent": STR}, ("name", "agent")),
+    )
+    async def _assign(a: dict[str, Any]) -> Any:
+        k = _agent_key(a["agent"])
+        s = sk.load_uploaded_skill(a["name"])
+        text = f"---\nname: {s.name}\ndescription: {sk._frontmatter_value(s.description)}\n---\n\n{s.body}\n"
+        sk.add_uploaded_skill(k, text, BY_KEY[k].skills)
+        await _log_change(f"Gave skill {s.name} to {k}")
+        return {"assigned": s.name, "agent": k}
+
+    @write(
+        "unassign_skill",
+        "Take an added skill away from an agent. It is deleted once no agent uses it. "
+        "Built-in skills can't be removed.",
+        _schema({"name": SKILL_NAME, "agent": STR}, ("name", "agent")),
+    )
+    async def _unassign(a: dict[str, Any]) -> Any:
+        k = _agent_key(a["agent"])
+        if a["name"] in BY_KEY[k].skills:
+            raise ValueError(f"{a['name']} is built into {k}; it can be edited or reset, not removed")
+        sk.remove_uploaded_skill(k, a["name"])
+        await _log_change(f"Took skill {a['name']} away from {k}")
+        return {"unassigned": a["name"], "agent": k}
+
+    @write(
+        "update_agent_instructions",
+        "Replace an agent's instructions (its system prompt). Read them first with get_agent and send the "
+        "full new "
+        "text. reset_agent_instructions brings back the default.",
+        _schema({"agent": STR, "text": STR}, ("agent", "text")),
+    )
+    async def _instructions(a: dict[str, Any]) -> Any:
+        k = _agent_key(a["agent"])
+        text = str(a["text"]).strip()
+        if len(text) < 20:
+            raise ValueError("the instructions are too short")
+        if text == (default_prompt(k) or "").strip():
+            sk.reset_behavior(k)
+        else:
+            sk.save_behavior(k, text)
+        await _log_change(f"Changed the instructions of {k}")
+        return {"agent": k, "edited": prompt_for(k) != default_prompt(k)}
+
+    @write(
+        "reset_agent_instructions",
+        "Bring back an agent's default instructions.",
+        _schema({"agent": STR}, ("agent",)),
+    )
+    async def _reset_instructions(a: dict[str, Any]) -> Any:
+        k = _agent_key(a["agent"])
+        sk.reset_behavior(k)
+        await _log_change(f"Reset the instructions of {k}")
+        return {"agent": k, "edited": False}
+
+    @add(
+        "list_models",
+        "AI providers (and whether each is connected), each agent's current model, and, when provider is "
+        "given, "
+        "the models that provider's key can use.",
+        _schema({"provider": {"type": "string", "enum": list(providers.PROVIDERS)}}),
+    )
+    @skill_error
+    async def _models(a: dict[str, Any]) -> Any:
+        out: dict[str, Any] = {
+            "providers": [
+                {"key": p["key"], "name": p["name"], "connected": p["configured"]}
+                for p in providers.providers_status()
+            ],
+            "agents": {d.key: providers.model_choice(d.key) for d in DEFINITIONS},
+        }
+        if a.get("provider"):
+            try:
+                out["models"] = [m["id"] for m in await providers.list_models(a["provider"])][:150]
+            except providers.ProviderUnavailable as exc:
+                out["models_error"] = str(exc)
+        return out
+
+    @write(
+        "set_agent_model",
+        "Choose the AI model an agent runs on. provider is one of the providers in list_models and must be "
+        "connected; model is an id from list_models for that provider.",
+        _schema(
+            {"agent": STR, "provider": {"type": "string", "enum": list(providers.PROVIDERS)}, "model": STR},
+            ("agent", "provider", "model"),
+        ),
+    )
+    async def _set_model(a: dict[str, Any]) -> Any:
+        k = _agent_key(a["agent"])
+        if not providers.configured(a["provider"]):
+            raise ValueError(
+                f"{providers.PROVIDERS[a['provider']].name} is not connected; add its key on the "
+                f"Integrations page first"
+            )
+        before = providers.model_choice(k)
+        after = providers.set_model_choice(k, a["provider"], a["model"])
+        await _log_change(
+            f"Moved {k} from {before['provider']}/{before['model']} to {after['provider']}/{after['model']}"
+        )
+        return {"agent": k, "before": before, "now": after}

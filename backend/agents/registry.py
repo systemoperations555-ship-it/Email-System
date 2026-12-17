@@ -475,6 +475,11 @@ def describe(settings: Settings, include_uploaded: bool = True) -> list[dict[str
         row["prompt"] = prompt_for(d.key) if include_uploaded else row["default_prompt"]
         row["prompt_edited"] = include_uploaded and row["prompt"] != row["default_prompt"]
         row["limits"] = asdict(spec_for(d.key, settings))
+        if include_uploaded:  # the model chosen in Agent Setup (app/ai/providers.py)
+            from app.ai.providers import model_choice
+
+            row["model_choice"] = model_choice(d.key, settings)
+            row["limits"]["model"] = row["model_choice"]["model"]
         if d.kind == "head":
             row["limits"]["max_delegations_per_task"] = settings.MAX_DELEGATIONS_PER_TASK
             row["limits"]["task_max_budget_usd"] = settings.TASK_MAX_BUDGET_USD

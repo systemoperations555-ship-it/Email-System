@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from agents.registry import BY_KEY, default_prompt, describe, prompt_for
 from agents.skills import SkillError, add_uploaded_skill, remove_uploaded_skill, reset_behavior, save_behavior
+from app.ai import providers
 from app.auth import User, require_admin
 from app.brain import approvals
 from app.settings import get_settings
@@ -83,6 +84,31 @@ async def delete_behavior(key: str) -> dict[str, Any]:
     _agent(key)
     reset_behavior(key)
     return {"prompt": default_prompt(key), "prompt_edited": False}
+
+
+class ModelIn(BaseModel):
+    provider: str = Field(min_length=2, max_length=32, description="anthropic, openai, gemini, deepseek, ...")
+    model: str = Field(min_length=1, max_length=128, description="A model id the provider's key can use.")
+
+
+@router.put("/{key}/model", dependencies=[Depends(require_admin)])
+async def put_model(key: str, body: ModelIn) -> dict[str, Any]:
+    """Choose the AI model an agent runs on (from its next run)."""
+    _agent(key)
+    if body.provider in providers.PROVIDERS and not providers.configured(body.provider):
+        name = providers.PROVIDERS[body.provider].name
+        raise HTTPException(409, f"{name} is not connected. Add its key on the Integrations page first.")
+    try:
+        return providers.set_model_choice(key, body.provider, body.model)
+    except providers.ModelChoiceError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.delete("/{key}/model", dependencies=[Depends(require_admin)])
+async def delete_model(key: str) -> dict[str, Any]:
+    """Back to the default: Claude with DEFAULT_MODEL."""
+    _agent(key)
+    return providers.reset_model_choice(key)
 
 
 class ReplyModeIn(BaseModel):

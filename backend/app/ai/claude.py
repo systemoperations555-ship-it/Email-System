@@ -103,6 +103,25 @@ def price(model: str, u: dict[str, Any]) -> float | None:
     ) / 1_000_000
 
 
+# $/M tokens (input, output, cache read, cache write) assumed for a model with no known price, so the
+# per-run spending cap still applies to any model picked in Agent Setup. Deliberately on the high side.
+UNKNOWN_PRICE = (15.0, 75.0, 1.5, 18.75)
+
+
+def budget_cost(model: str, u: dict[str, Any]) -> float:
+    """Cost used for the spending cap: the real price, or UNKNOWN_PRICE when the model has none."""
+    known = price(model, u)
+    if known is not None:
+        return known
+    p = UNKNOWN_PRICE
+    return (
+        u.get("input", 0) * p[0]
+        + u.get("output", 0) * p[1]
+        + u.get("cache_read", 0) * p[2]
+        + u.get("cache_write", 0) * p[3]
+    ) / 1_000_000
+
+
 class _Meter:
     """Adds up tokens per model across the turns of one call."""
 
@@ -126,6 +145,11 @@ class _Meter:
         if not self.by_model:
             return None
         return round(sum(r["cost_usd"] for r in self.by_model.values()), 6)
+
+    @property
+    def spend(self) -> float:
+        """Spend counted against the cap, including models with no known price."""
+        return sum(budget_cost(m, r) for m, r in self.by_model.items())
 
 
 def _client(settings: Settings) -> Any:
@@ -160,6 +184,24 @@ async def _run_tool(tools: dict[str, Tool], name: str, args: Any) -> dict[str, A
         return {"content": [{"type": "text", "text": f"The tool failed ({type(exc).__name__})."}], "is_error": True}
 
 
+def _history(history: list[dict[str, str]] | None) -> list[dict[str, Any]]:
+    """Earlier turns as Messages API messages: user first, roles alternating (same-role turns are merged)."""
+    out: list[dict[str, Any]] = []
+    for h in history or []:
+        role, text = h.get("role"), (h.get("content") or "").strip()
+        if role not in ("user", "assistant") or not text:
+            continue
+        if not out and role != "user":
+            continue
+        if out and out[-1]["role"] == role:
+            out[-1]["content"] += "\n\n" + text
+        else:
+            out.append({"role": role, "content": text})
+    if out and out[-1]["role"] == "user":
+        out.pop()  # the new prompt is the next user turn
+    return out
+
+
 async def run_claude(
     role: str,
     system_prompt: str,
@@ -168,15 +210,20 @@ async def run_claude(
     *,
     tools: list[Tool] | None = None,
     tool_log: list[str] | None = None,
+    history: list[dict[str, str]] | None = None,
+    model: str | None = None,
 ) -> ClaudeResult:
-    """Ask Claude, letting it call `tools` until it answers. `tool_log` collects every tool name it calls."""
+    """Ask Claude, letting it call `tools` until it answers. `tool_log` collects every tool name it calls.
+    `history` is the conversation so far ([{role: user|assistant, content}], oldest first); `model` overrides
+    the role's default (the model chosen in Agent Setup)."""
     client = _client(settings)
     spec = spec_for(role, settings)
+    chosen = model or spec.model
     by_name = {t.name: t for t in tools or []}
     tool_defs = [{"name": t.name, "description": t.description, "input_schema": t.schema} for t in tools or []]
-    messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
+    messages: list[dict[str, Any]] = [*_history(history), {"role": "user", "content": prompt}]
     meter = _Meter()
-    model = spec.model
+    model = chosen
     turns = 0
 
     def fail(reason: str, retryable: bool = False) -> ClaudeCallFailed:
@@ -190,7 +237,7 @@ async def run_claude(
                     raise fail("max_turns")
                 turns += 1
                 params: dict[str, Any] = {
-                    "model": spec.model,
+                    "model": chosen,
                     "max_tokens": MAX_TOKENS,
                     "system": system_prompt,
                     "messages": messages,
@@ -199,9 +246,9 @@ async def run_claude(
                 if tool_defs:
                     params["tools"] = tool_defs
                 resp = await _create(client, **params)
-                model = str(getattr(resp, "model", None) or spec.model)
+                model = str(getattr(resp, "model", None) or chosen)
                 meter.add(model, getattr(resp, "usage", None))
-                if (meter.cost or 0) > spec.max_budget_usd:
+                if meter.spend > spec.max_budget_usd:
                     raise fail("budget")
                 stop = getattr(resp, "stop_reason", None)
                 if stop == "refusal":

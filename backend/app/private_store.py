@@ -37,6 +37,7 @@ PERSISTED = (
     "agents/behavior",
     "agents/skill_edits",
     "agents/uploaded_skills",
+    "agents/models.json",
     "integrations/custom.json",
     "data/google.json",
 )
