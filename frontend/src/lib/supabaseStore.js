@@ -83,8 +83,14 @@ function collection(name) {
     /* Live updates: initial load, then refresh on any change to this collection. */
     onSnapshot(onNext, onError) {
       let alive = true;
-      const refresh = () => load().then((rows) => alive && onNext(snap(rows))).catch((e) => alive && onError?.(e));
-      refresh();
+      const reload = () => load().then((rows) => alive && onNext(snap(rows))).catch((e) => alive && onError?.(e));
+      // A burst of changes (a sync writing hundreds of rows) reloads the list once, not once per row.
+      let timer = null;
+      const refresh = () => {
+        if (timer) return;
+        timer = setTimeout(() => { timer = null; if (alive) reload(); }, 400);
+      };
+      reload();
       // Realtime can't filter DELETE events, so deletes are received unfiltered and matched here on
       // the primary key (collection, id), which Postgres always includes in a delete's old record.
       const channel = client
@@ -98,6 +104,7 @@ function collection(name) {
       listeners.add(channel);
       return () => {
         alive = false;
+        clearTimeout(timer);
         client.removeChannel(channel);
         listeners.delete(channel);
       };

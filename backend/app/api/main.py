@@ -8,7 +8,19 @@ from fastapi import Depends, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import private_store
-from app.api import agents, ai, brain, connections, google, health, integrations, mcp, reply_alerts, skills
+from app.api import (
+    agents,
+    ai,
+    brain,
+    connections,
+    google,
+    health,
+    integrations,
+    mcp,
+    outreach,
+    reply_alerts,
+    skills,
+)
 from app.auth import require_member
 from app.logging import get_logger
 from app.settings import get_settings
@@ -35,6 +47,7 @@ def create_app() -> FastAPI:
     app.include_router(skills.router, dependencies=team)
     app.include_router(brain.router, dependencies=team)
     app.include_router(connections.router, dependencies=team)
+    app.include_router(outreach.router, dependencies=team)
     app.include_router(reply_alerts.router)  # team sign-in on the router itself
     app.include_router(reply_alerts.hooks)  # Instantly calls this; checked by its secret header
     app.include_router(mcp.router)  # Claude connector: its own OAuth sign-in, per route (app/api/mcp.py)

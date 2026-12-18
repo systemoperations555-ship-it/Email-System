@@ -1,0 +1,887 @@
+"""Email Outreach pages, read live from Instantly: Inbox, Follow-ups, Sequences & A/B and Deliverability.
+
+Inbox
+- GET  /api/outreach/inbox: every conversation a lead answered (all received emails, out-of-office
+  included), newest first, with a category, whether we answered, and the team's own labels.
+- GET  /api/outreach/inbox/thread/{thread_id}: the whole conversation, oldest first, as plain text.
+- PUT  /api/outreach/inbox/state/{thread_id}: the team's category, archived or done mark for a conversation.
+- POST /api/outreach/inbox/thread/{thread_id}/read: mark it read in Instantly.
+- POST /api/outreach/inbox/reply: answer a lead. Goes through the approval step (app/brain/approvals.py): an
+  approver's click sends it at once, anyone else's waits in the Approval Center. Sending still needs
+  OUTBOUND_SEND_ENABLED=true; while it is off nothing is sent and the reason is shown.
+Follow-ups
+- POST /api/outreach/followups/sync: turn conversations that wait on us into rows of the "followups" list the
+  Follow-ups page shows (and close the ones answered in Instantly). Edits made on that page are kept.
+Sequences & A/B
+- GET  /api/outreach/sequences: every campaign's steps and variants (subject, opening line, body) with sent,
+  reply and auto-reply numbers per step and variant, from Instantly's step analytics.
+Deliverability
+- GET  /api/outreach/accounts: every sending account with status, warm-up score and daily limit.
+
+Read-only towards Instantly except "mark read" and an approved reply. Answers are kept for a minute per
+server instance (?refresh=true skips that).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import html
+import re
+import time
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from app.auth import User, current_user
+from app.brain import approvals
+from app.connectors import ConnectorError, instantly
+from app.logging import get_logger
+from app.settings import get_settings
+from app.shared_store import Collection, StoreError
+
+log = get_logger(__name__)
+router = APIRouter(prefix="/api/outreach", tags=["outreach"])
+
+CACHE_S = 60.0
+MAX_PAGES = {"received": 60, "manual": 30}  # 100 emails a page
+MIN_SYNC_S = 45.0  # at most one Instantly check per kind this often
+FULL_SYNC_S = 6 * 3600.0
+KEEP_EMAILS = 10_000
+TEXT_KEPT = 3000
+PREVIEW = 300
+INBOX_STATE = Collection("inbox_state", "inbox_state.json", 5000, order="updated")
+FOLLOWUPS = Collection("followups", "followups.json", 5000, order="synced_at")
+SNAPSHOTS = Collection("instantly_emails", "instantly_emails.json", 10, order="synced")
+THREADS = Collection("instantly_threads", "instantly_threads.json", 3000, order="saved")
+CATEGORIES = (
+    "interested",
+    "meeting_requested",
+    "question",
+    "not_interested",
+    "wrong_person",
+    "out_of_office",
+    "auto_reply",
+    "other",
+)
+UE_SENT, UE_RECEIVED, UE_MANUAL = 1, 2, 3
+THREAD_ID = re.compile(r"[A-Za-z0-9_\-:.]{1,200}")
+
+_cache: dict[str, tuple[float, Any]] = {}
+_locks: dict[str, asyncio.Lock] = {}
+
+
+def _key(name: str) -> str:
+    s = get_settings()
+    secret = s.INSTANTLY_API_KEY.get_secret_value() if s.INSTANTLY_API_KEY else ""
+    return f"{name}:{hashlib.sha256(secret.encode()).hexdigest()[:16]}"
+
+
+async def _cached(name: str, refresh: bool, make: Any) -> Any:
+    """One fetch at a time per name; the answer is reused for CACHE_S seconds."""
+    if get_settings().INSTANTLY_API_KEY is None:
+        raise HTTPException(409, "Instantly isn't connected. Add the API key on the Integrations page.")
+    key = _key(name)
+    hit = _cache.get(key)
+    if hit and not refresh and time.monotonic() - hit[0] < CACHE_S:
+        return hit[1]
+    lock = _locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        hit = _cache.get(key)
+        if hit and not refresh and time.monotonic() - hit[0] < CACHE_S:
+            return hit[1]
+        try:
+            value = await make()
+        except ConnectorError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        if len(_cache) > 50:
+            _cache.clear()
+        _cache[key] = (time.monotonic(), value)
+        return value
+
+
+def forget() -> None:
+    """Drop this instance's cached answers (a reply was sent or marked read)."""
+    _cache.clear()
+
+
+async def mark_stale() -> None:
+    """A new reply arrived (reply alerts): every server instance checks Instantly on its next read."""
+    forget()
+    await SNAPSHOTS.put({"id": "stale", "at": time.time(), "synced": time.time()})
+
+
+def _check_thread(thread_id: str) -> None:
+    if not THREAD_ID.fullmatch(thread_id):
+        raise HTTPException(422, "Bad thread id.")
+
+
+# ---------------------------------------------------------------- text
+
+_BLOCK = re.compile(r"<\s*(br|/p|/div|/li|/tr|/h[1-6])\s*/?>", re.I)
+_DROP = re.compile(r"<(script|style|head)[^>]*>.*?</\1>", re.I | re.S)
+_TAG = re.compile(r"<[^>]+>")
+_QUOTE = re.compile(
+    r"(\n\s*On [^\n]{0,300}?(\n[^\n]{0,200}?)?wrote:"
+    r"|\n\s*Le [^\n]{0,300}?a écrit|\n\s*Am [^\n]{0,300}?schrieb"
+    r"|\n\s*-{2,}\s*Original Message|\n\s*From:\s[^\n]+\n\s*(Sent|Date):|\n\s*_{8,}\s*\n\s*From:)",
+    re.I | re.S,
+)
+
+
+def to_text(body: Any) -> str:
+    """An Instantly email body ({text, html}) as plain text, without the quoted earlier messages."""
+    if isinstance(body, dict):
+        text = str(body.get("text") or "")
+        if not text.strip() and body.get("html"):
+            raw = _DROP.sub(" ", str(body["html"]))
+            text = html.unescape(_TAG.sub("", _BLOCK.sub("\n", raw)))
+    else:
+        text = str(body or "")
+    text = text.replace("\r\n", "\n").replace("\xa0", " ")
+    cut = _QUOTE.search("\n" + text)
+    if cut:
+        text = ("\n" + text)[: cut.start()]
+    lines = [ln.rstrip() for ln in text.split("\n")]
+    out = re.sub(r"\n{3,}", "\n\n", "\n".join(ln for ln in lines if not ln.lstrip().startswith(">")))
+    return out.strip()
+
+
+def preview(text: str, n: int = PREVIEW) -> str:
+    one = re.sub(r"\s+", " ", text).strip()
+    return one if len(one) <= n else one[: n - 1].rstrip() + "…"
+
+
+_OOO = re.compile(
+    r"automatic reply|auto[- ]?reply|autoreply|out of (the )?office|\booo\b|away from (the|my) (office|desk)"
+    r"|on (vacation|holiday|leave|pto)|annual leave|maternity|paternity|parental leave"
+    r"|limited access to (my )?email|currently (away|out|traveling|travelling)"
+    r"|i am out|i'm out|i will be out|i'll be out|returning on|back in the office|will return"
+    r"|sabbatical|travel(l)?ing (for business|this week|until)|slow to respond|response times? will be"
+    r"|may not respond|unavailable|new baby|bereavement|medical leave|fuera de la oficina|abwesend|urlaub",
+    re.I,
+)
+_GONE = re.compile(
+    r"no longer (with|at|working|employed|part of|a part of|on the)|(have|has) left (the company|\w+)"
+    r"|left the company"
+    r"|(mailbox|inbox|email|address|account) (is )?(no longer|not|isn'?t) (being )?(monitored|active|in use)"
+    r"|no longer (being )?monitored|no longer in use|no longer active|e-?mail address (change|has changed)"
+    r"|(don'?t|do not|no longer) work (there|for|at|with)|haven'?t worked (with|for|at)|not with \w+ anymore"
+    r"|no longer have access|retire(d|ment)|step(ped|ping)? (down|away)|wrong contact|wrong (email|address)"
+    r"|(has|have) moved on|moved on(to)? (to )?(a|another|my|his|her|their|the next)|career change"
+    r"|last day (with|at|was)|came to an end|transitioned (from|out of)|new contacts? at"
+    r"|(has|have) (closed|shut down)|closed (on|its doors)|ceased (operations|trading|business)"
+    r"|permanently (ceased|closed)|to reach [^.\n]{0,60}, please (email|contact)",
+    re.I,
+)
+_STOP_LINE = re.compile(r"^\W*(please )?(stop|remove|remove me|unsubscribe|no|no thanks)\W*$", re.I)
+_AUTO = re.compile(
+    r"automated (message|response|reply|email)|this is an automatic|auto-?generated|do not reply to this"
+    r"|(we'?ve|we have) received your (message|email|request|inquiry)|received your (message|email|request)"
+    r"|(will|we'?ll) (get back|respond|be in touch)[^.\n]{0,30} (shortly|soon|within|as soon)"
+    r"|type your reply above this line|request received|message received|ticket (number|#)"
+    r"|thanks? (you )?for (contacting|reaching out to) (?-i:[A-Z])[\w&' ]{1,40}[!.]"
+    r"|view (this email )?in (your )?browser|was waitlisted|guest list",
+    re.I,
+)
+_STOP = re.compile(
+    r"unsubscribe|remove me|take me off|stop (emailing|contacting|sending)|do not (contact|email)"
+    r"|don'?t (contact|email)|opt[- ]?out|spam"
+    r"|remove (me |us )?from (your|the|this|all) (list|mailing|email)",
+    re.I,
+)
+_WRONG = re.compile(
+    r"wrong person|not the right (person|contact)|no longer (with|at|work)|left the company|isn'?t the right"
+    r"|not responsible for|reach out to .{0,40} instead"
+    r"|(mailbox|inbox|email|address) (is )?(no longer|not|isn'?t) (being )?monitored"
+    r"|no longer (being )?monitored|no longer in use|no longer active"
+    r"|please contact .{0,60} (instead|going forward)",
+    re.I,
+)
+_NO = re.compile(
+    r"not interested|no thanks|no thank you|not a (good )?fit|we'?re (good|all set)"
+    r"|not (looking|right now|at this time)|pass on this|not for us|no need",
+    re.I,
+)
+_MEET = re.compile(
+    r"\b(meeting|call|calendar|calendly|schedule|book a time|demo|zoom|teams|chat (on|this|next)"
+    r"|available (on|at|this|next)|let'?s talk|hop on)\b",
+    re.I,
+)
+_YES = re.compile(
+    r"\b(interested|sounds (good|great|interesting)|tell me more|send (me )?(more|the|over|it|info|details)"
+    r"|love to|happy to|keen|curious|breakdown|estimate|how much|pricing|yes|sure|let'?s do)\b",
+    re.I,
+)
+
+
+def classify(subject: str, text: str) -> str:
+    subject, text = subject.replace("\u2019", "'"), text.replace("\u2019", "'")
+    head = f"{subject}\n{text[:1500]}"
+    if _STOP_LINE.match(text.strip().split("\n")[0] if text.strip() else ""):
+        return "not_interested"
+    if _GONE.search(head):
+        return "wrong_person"
+    if _AUTO.search(head) or len(re.findall(r"\]\(https?://", text)) >= 3:
+        return "auto_reply"
+    if _OOO.search(head):
+        return "out_of_office"
+    if _STOP.search(head):
+        return "not_interested"
+    if _WRONG.search(head):
+        return "wrong_person"
+    if _NO.search(head):
+        return "not_interested"
+    if _MEET.search(text):
+        return "meeting_requested"
+    if _YES.search(text):
+        return "interested"
+    if "?" in text:
+        return "question"
+    return "other"
+
+
+def hook_of(text: str) -> str:
+    """The opening line after the greeting: what a lead reads first."""
+    for line in (ln.strip() for ln in text.split("\n")):
+        if not line or re.match(r"^(hi|hey|hello|dear|good (morning|afternoon))\b.{0,40}[,!]?$", line, re.I):
+            continue
+        return preview(line, 220)
+    return ""
+
+
+# ---------------------------------------------------------------- Instantly reads
+
+
+async def _pages(params: dict[str, Any], max_pages: int) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    cursor = None
+    for _ in range(max_pages):
+        page = await instantly.email_page({**params, "limit": 100, "starting_after": cursor})
+        items = page.get("items") if isinstance(page, dict) else None
+        out.extend(i for i in items or [] if isinstance(i, dict))
+        cursor = page.get("next_starting_after") if isinstance(page, dict) else None
+        if not items or not cursor:
+            break
+    return out
+
+
+def _at(e: dict[str, Any]) -> str:
+    return str(e.get("timestamp_email") or e.get("timestamp_created") or "")
+
+
+_names: tuple[float, dict[str, str]] = (0.0, {})
+
+
+async def _campaign_names() -> dict[str, str]:
+    global _names
+    if _names[1] and time.monotonic() - _names[0] < 300:
+        return _names[1]
+    names: dict[str, str] = {}
+    cursor = None
+    for _ in range(10):
+        page = await instantly.list_campaigns(limit=100, starting_after=cursor)
+        for c in (page or {}).get("items") or []:
+            if c.get("id"):
+                names[str(c["id"])] = str(c.get("name") or "")
+        cursor = (page or {}).get("next_starting_after")
+        if not cursor:
+            break
+    _names = (time.monotonic(), names)
+    return names
+
+
+def _name_from(e: dict[str, Any]) -> str:
+    for who in e.get("from_address_json") or []:
+        if isinstance(who, dict) and who.get("name"):
+            return str(who["name"])[:120]
+    return ""
+
+
+def compact(e: dict[str, Any]) -> dict[str, Any]:
+    """The parts of an Instantly email this app keeps: small enough to save every reply."""
+    lead = str(e.get("lead") or e.get("from_address_email") or "").lower()
+    return {
+        "id": str(e.get("id") or ""),
+        "thread_id": str(e.get("thread_id") or e.get("id") or ""),
+        "at": _at(e),
+        "lead": lead,
+        "name": _name_from(e),
+        "from_email": e.get("from_address_email"),
+        "subject": str(e.get("subject") or ""),
+        "text": to_text(e.get("body") or e.get("content_preview"))[:TEXT_KEPT],
+        "preview": str(e.get("content_preview") or "")[:PREVIEW],
+        "campaign_id": e.get("campaign_id"),
+        "account": e.get("eaccount"),
+        "step": e.get("step"),
+        "unread": bool(e.get("is_unread")),
+    }
+
+
+async def synced(kind: str, *, force: bool = False) -> list[dict[str, Any]]:
+    """Every saved email of one kind ("received" or "manual"), newest first, after fetching what is new.
+
+    Instantly allows 20 email-list requests a minute per workspace, so the emails are saved (shared by every
+    server instance) and each sync reads only the pages that hold emails not seen before: usually one request.
+    The whole list is read again every FULL_SYNC_S, to pick up read marks and deleted emails."""
+    snap = await SNAPSHOTS.get(kind) or {"id": kind, "emails": [], "synced": 0.0, "full_at": 0.0}
+    now = time.time()
+    stale = await SNAPSHOTS.get("stale") or {}
+    fresh_enough = now - float(snap.get("synced") or 0) < MIN_SYNC_S
+    if (
+        snap["emails"]
+        and not force
+        and fresh_enough
+        and float(stale.get("at") or 0) <= float(snap.get("synced") or 0)
+    ):
+        return snap["emails"]
+    full = not snap["emails"] or now - float(snap.get("full_at") or 0) > FULL_SYNC_S
+    known = {e["id"] for e in snap["emails"]}
+    fresh: list[dict[str, Any]] = []
+    cursor = None
+    pages = MAX_PAGES[kind]
+    for _ in range(pages):
+        page = await instantly.email_page({"email_type": kind, "limit": 100, "starting_after": cursor})
+        items = [
+            i for i in (page.get("items") if isinstance(page, dict) else None) or [] if isinstance(i, dict)
+        ]
+        new = [i for i in items if full or str(i.get("id") or "") not in known]
+        fresh += [compact(i) for i in new]
+        cursor = page.get("next_starting_after") if isinstance(page, dict) else None
+        if not items or not cursor or (not full and len(new) < len(items)):
+            break
+    if full:
+        emails = fresh
+        snap["full_at"] = now
+    else:
+        ids = {e["id"] for e in fresh}
+        emails = fresh + [e for e in snap["emails"] if e["id"] not in ids]
+    emails = sorted((e for e in emails if e["id"]), key=lambda e: e["at"], reverse=True)[:KEEP_EMAILS]
+    snap.update(emails=emails, synced=now)
+    await SNAPSHOTS.put(snap)
+    return emails
+
+
+def build_threads(received: list[dict], manual: list[dict], names: dict[str, str]) -> list[dict[str, Any]]:
+    """One row per conversation: its newest received email, and whether we answered after it."""
+    ours: dict[str, str] = {}
+    for e in manual:
+        t = e["thread_id"]
+        if t and e["at"] > ours.get(t, ""):
+            ours[t] = e["at"]
+    threads: dict[str, dict[str, Any]] = {}
+    for e in received:
+        t = e["thread_id"]
+        if not t:
+            continue
+        cur = threads.get(t)
+        if cur is None or e["at"] > cur["received_at"]:
+            lead = e["lead"]
+            threads[t] = {
+                "id": t,
+                "email_id": e["id"],
+                "lead": lead,
+                "name": e.get("name") or "",
+                "company": lead.split("@")[-1] if "@" in lead else "",
+                "subject": e["subject"],
+                "preview": preview(e["text"] or e.get("preview") or ""),
+                "received_at": e["at"],
+                "campaign_id": e.get("campaign_id"),
+                "campaign": names.get(str(e.get("campaign_id") or ""), "") or None,
+                "account": e.get("account"),
+                "step": e.get("step"),
+                "unread": bool((cur or {}).get("unread")),
+                "category": classify(e["subject"], e["text"] or e.get("preview") or ""),
+                "replies": (cur or {}).get("replies", 0),
+            }
+        threads[t]["replies"] += 1
+        threads[t]["unread"] = threads[t]["unread"] or bool(e.get("unread"))
+    for t, row in threads.items():
+        row["our_reply_at"] = ours.get(t)
+        row["answered"] = bool(ours.get(t) and ours[t] > row["received_at"])
+    return sorted(threads.values(), key=lambda r: r["received_at"], reverse=True)
+
+
+async def _threads(force: bool = False) -> dict[str, Any]:
+    received = await synced("received", force=force)
+    manual = await synced("manual", force=force)
+    names = await _campaign_names()
+    return {
+        "fetched_at": time.time(),
+        "threads": build_threads(received, manual, names),
+        "received": len(received),
+    }
+
+
+# ---------------------------------------------------------------- Inbox
+
+
+class InboxOut(BaseModel):
+    fetched_at: float
+    received: int
+    threads: list[dict[str, Any]]
+
+
+async def _with_state(data: dict[str, Any]) -> dict[str, Any]:
+    try:
+        state = {r["id"]: r for r in await INBOX_STATE.list()}
+    except StoreError as exc:
+        log.warning("inbox_state_unreadable", error=str(exc))
+        state = {}
+    rows = []
+    for r in data["threads"]:
+        s = state.get(r["id"]) or {}
+        cat = s.get("category") if s.get("category") in CATEGORIES else None
+        rows.append(
+            {
+                **r,
+                "auto_category": r["category"],
+                "category": cat or r["category"],
+                "category_set": bool(cat),
+                "archived": bool(s.get("archived")),
+                "done": bool(s.get("done")) and str(s.get("done_at") or "") >= r["received_at"],
+            }
+        )
+    return {"fetched_at": data["fetched_at"], "received": data["received"], "threads": rows}
+
+
+@router.get("/inbox", response_model=InboxOut)
+async def inbox(refresh: bool = False) -> dict[str, Any]:
+    return await _with_state(await _cached("threads", refresh, lambda: _threads(force=refresh)))
+
+
+class ThreadMessage(BaseModel):
+    id: str
+    at: str
+    direction: str  # "in" (the lead), "out" (campaign step), "reply" (sent from the inbox)
+    from_email: str | None
+    to: str | None
+    subject: str | None
+    text: str
+    step: str | None = None
+    account: str | None = None
+
+
+def _message(e: dict[str, Any]) -> dict[str, Any]:
+    ue = e.get("ue_type")
+    return {
+        "id": str(e.get("id") or ""),
+        "at": _at(e),
+        "direction": "in" if ue == UE_RECEIVED else "reply" if ue == UE_MANUAL else "out",
+        "from_email": e.get("from_address_email"),
+        "to": e.get("to_address_email_list"),
+        "subject": e.get("subject"),
+        "text": to_text(e.get("body") or e.get("content_preview"))[:20_000],
+        "step": e.get("step"),
+        "account": e.get("eaccount"),
+    }
+
+
+async def _saved_messages(thread_id: str) -> list[dict[str, Any]]:
+    out = []
+    for kind, direction in (("received", "in"), ("manual", "reply")):
+        snap = await SNAPSHOTS.get(kind) or {}
+        for e in snap.get("emails") or []:
+            if e.get("thread_id") == thread_id:
+                out.append(
+                    {
+                        "id": e["id"],
+                        "at": e["at"],
+                        "direction": direction,
+                        "from_email": e.get("from_email"),
+                        "to": None,
+                        "subject": e.get("subject"),
+                        "text": e.get("text") or e.get("preview") or "",
+                        "step": e.get("step"),
+                        "account": e.get("account"),
+                    }
+                )
+    return sorted(out, key=lambda m: m["at"])
+
+
+@router.get("/inbox/thread/{thread_id}", response_model=list[ThreadMessage])
+async def thread(thread_id: str, refresh: bool = False) -> list[dict[str, Any]]:
+    """The whole conversation. Saved, and fetched again only when a newer email arrived in it."""
+    _check_thread(thread_id)
+    if get_settings().INSTANTLY_API_KEY is None:
+        raise HTTPException(409, "Instantly isn't connected. Add the API key on the Integrations page.")
+    newest = ""
+    for kind in ("received", "manual"):
+        snap = await SNAPSHOTS.get(kind) or {}
+        newest = max(
+            [newest, *(e["at"] for e in snap.get("emails") or [] if e.get("thread_id") == thread_id)]
+        )
+    saved = await THREADS.get(thread_id)
+    if saved and not refresh and saved.get("newest", "") >= newest and saved.get("messages"):
+        return saved["messages"]
+    try:
+        rows = await _pages({"search": f"thread:{thread_id}"}, 3)
+    except ConnectorError as exc:
+        if saved and saved.get("messages"):
+            return saved["messages"]  # Instantly busy: show the copy we have
+        known = await _saved_messages(thread_id)
+        if known:
+            return known  # the lead's replies and ours, without the campaign emails, until Instantly answers
+        raise HTTPException(502, str(exc)) from exc
+    rows = [r for r in rows if str(r.get("thread_id") or "") == thread_id] or rows
+    messages = [_message(e) for e in sorted(rows, key=_at)]
+    await THREADS.put(
+        {
+            "id": thread_id,
+            "messages": messages,
+            "newest": max([newest, *(m["at"] for m in messages)]),
+            "saved": _now(),
+        }
+    )
+    return messages
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+class StateIn(BaseModel):
+    category: str | None = Field(None, max_length=40)
+    archived: bool | None = None
+    done: bool | None = None
+
+
+@router.put("/inbox/state/{thread_id}")
+async def set_state(
+    thread_id: str, body: StateIn, user: Annotated[User, Depends(current_user)]
+) -> dict[str, Any]:
+    _check_thread(thread_id)
+    if body.category is not None and body.category not in ("", *CATEGORIES):
+        raise HTTPException(
+            422, f"category must be one of: {', '.join(CATEGORIES)} (or empty for automatic)."
+        )
+    row = (await INBOX_STATE.get(thread_id)) or {"id": thread_id}
+    now = datetime.now(UTC).isoformat()
+    if body.category is not None:
+        row["category"] = body.category or None
+    if body.archived is not None:
+        row["archived"] = body.archived
+    if body.done is not None:
+        row["done"] = body.done
+        row["done_at"] = now
+    row.update(updated=now, by=user.email)
+    return await INBOX_STATE.put(row)
+
+
+@router.post("/inbox/thread/{thread_id}/read")
+async def mark_read(thread_id: str) -> dict[str, bool]:
+    _check_thread(thread_id)
+    try:
+        await instantly.mark_thread_read(thread_id)
+    except ConnectorError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    snap = await SNAPSHOTS.get("received")
+    if snap and any(e.get("thread_id") == thread_id and e.get("unread") for e in snap.get("emails") or []):
+        for e in snap["emails"]:
+            if e.get("thread_id") == thread_id:
+                e["unread"] = False
+        await SNAPSHOTS.put(snap)
+    forget()
+    return {"ok": True}
+
+
+class ReplyIn(BaseModel):
+    email_id: str = Field(min_length=1, max_length=100, description="The lead's email being answered")
+    body: str = Field(min_length=1, max_length=5000)
+
+
+@router.post("/inbox/reply")
+async def reply(body: ReplyIn, user: Annotated[User, Depends(current_user)]) -> dict[str, Any]:
+    try:
+        email = await instantly.get_email(body.email_id)
+    except ConnectorError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    if not isinstance(email, dict) or email.get("ue_type") != UE_RECEIVED:
+        raise HTTPException(422, "Only an email a lead sent can be answered.")
+    subject = str(email.get("subject") or "").strip() or "(no subject)"
+    if not subject.lower().startswith("re:"):
+        subject = f"Re: {subject}"
+    params = {
+        "sending_account": str(email.get("eaccount") or ""),
+        "reply_to_uuid": body.email_id,
+        "to": email.get("from_address_email"),
+        "subject": subject[:300],
+        "body": body.body,
+    }
+    try:
+        row = await approvals.propose(
+            "instantly_reply",
+            params,
+            f"Reply from the Inbox by {user.email}",
+            proposed_by=f"inbox:{user.email}",
+        )
+        sending = get_settings().OUTBOUND_SEND_ENABLED
+        if sending and user.approver and row.get("status") == "pending":
+            row = await approvals.approve(row["id"], decided_by=user.email)
+    except approvals.ApprovalError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if row.get("status") == "done":
+        forget()
+    if row.get("status") == "pending":
+        note = (
+            "Sending is turned off, so nothing was sent. The reply waits in the Approval Center."
+            if not sending
+            else "Waiting in the Approval Center for an approver."
+        )
+    else:
+        note = None
+    return {"id": row.get("id"), "status": row.get("status"), "result": row.get("result"), "note": note}
+
+
+# ---------------------------------------------------------------- Follow-ups
+
+WAITING = {"interested", "meeting_requested", "question", "other"}
+# Older than this, the conversation is left out of Follow-ups (the person is long back, or it went cold).
+MAX_AGE = {"out_of_office": timedelta(days=21), "other": timedelta(days=45)}
+REASONS = {
+    "interested": "Interested reply",
+    "meeting_requested": "Asked for a meeting",
+    "question": "Asked a question",
+}
+
+
+def followup_for(t: dict[str, Any], now: datetime) -> dict[str, Any] | None:
+    """The follow-up a conversation needs, or None. Statuses as the Follow-ups page stores them."""
+    cat = t["category"]
+    if t.get("archived") or cat in ("not_interested", "wrong_person"):
+        return None
+    try:
+        got = datetime.fromisoformat(t["received_at"].replace("Z", "+00:00"))
+    except ValueError:
+        got = now
+    if cat in MAX_AGE and now - got > MAX_AGE[cat]:
+        return None
+    who = t.get("name") or t["lead"]
+    base = {
+        "id": f"fu_{hashlib.sha256(t['id'].encode()).hexdigest()[:20]}",
+        "lead": who,
+        "email": t["lead"],
+        "company": t.get("company") or "",
+        "campaign": t.get("campaign") or "",
+        "thread": t["id"],
+        "step": t.get("step"),
+        "owner": t.get("account"),
+        "prevSubject": t.get("subject") or "",
+        "prevSentAt": t.get("our_reply_at"),
+        "lastInteraction": t.get("preview") or "",
+        "lastInteractionAt": t["received_at"],
+        "source": "instantly",
+    }
+    if cat == "out_of_office":
+        return {
+            **base,
+            "status": "scheduled",
+            "nextAt": (got + timedelta(days=5)).isoformat(),
+            "action": f"Check back with {who} after their out-of-office",
+            "reason": "Automatic out-of-office reply",
+            "priority": "low",
+        }
+    if cat in WAITING:
+        hot = cat in ("interested", "meeting_requested")
+        return {
+            **base,
+            "status": "needs_attention" if hot else "pending",
+            "nextAt": (got + timedelta(hours=4 if hot else 24)).isoformat(),
+            "action": f"Reply to {who}" + (" (asked to meet)" if cat == "meeting_requested" else ""),
+            "reason": REASONS.get(cat, "Replied"),
+            "priority": "high" if hot else "medium" if cat == "question" else "low",
+        }
+    return None
+
+
+async def sync_followups(threads: list[dict[str, Any]]) -> dict[str, int]:
+    """Write the follow-ups the conversations need; close ones answered in Instantly. Keeps people's edits."""
+    now = datetime.now(UTC)
+    existing = {r["id"]: r for r in await FOLLOWUPS.list() if r.get("source") == "instantly"}
+    sem = asyncio.Semaphore(8)
+    counts = {"created": 0, "updated": 0, "closed": 0}
+
+    async def put(row: dict[str, Any], kind: str) -> None:
+        async with sem:
+            await FOLLOWUPS.put(row)
+        counts[kind] += 1
+
+    jobs = []
+    for t in threads:
+        want = followup_for(t, now)
+        if want is None:
+            continue
+        key = f"{t['email_id']}|{t.get('our_reply_at') or ''}|{t['category']}|{t.get('done')}"
+        cur = existing.get(want["id"])
+        if cur and cur.get("sync_key") == key:
+            continue
+        stamp = now.isoformat()
+        if t.get("answered") or t.get("done"):
+            if cur and cur.get("status") != "completed":
+                jobs.append(
+                    put(
+                        {
+                            **cur,
+                            "status": "completed",
+                            "completedAt": stamp,
+                            "sync_key": key,
+                            "synced_at": stamp,
+                        },
+                        "closed",
+                    )
+                )
+            continue
+        if cur is None:
+            jobs.append(put({**want, "sync_key": key, "synced_at": stamp, "updatedAt": stamp}, "created"))
+        else:
+            # A newer reply from the lead reopens it; otherwise a person's status, action and date are kept.
+            newer = t["received_at"] > str(cur.get("lastInteractionAt") or "")
+            keep = (
+                {}
+                if newer
+                else {k: cur[k] for k in ("status", "action", "nextAt", "completedAt") if k in cur}
+            )
+            jobs.append(put({**cur, **want, **keep, "sync_key": key, "synced_at": stamp}, "updated"))
+    await asyncio.gather(*jobs)
+    return counts
+
+
+async def sync_after_reply() -> None:
+    """A new reply arrived (Instantly webhook): update Follow-ups with every page closed. Best effort."""
+    try:
+        data = await _with_state(await _threads())
+        await sync_followups(data["threads"])
+    except (ConnectorError, StoreError, HTTPException) as exc:
+        log.warning("followups_sync_failed", error=str(exc)[:200])
+
+
+@router.post("/followups/sync")
+async def followups_sync(refresh: bool = False) -> dict[str, int]:
+    data = await _with_state(await _cached("threads", refresh, lambda: _threads(force=refresh)))
+    try:
+        return await sync_followups(data["threads"])
+    except StoreError as exc:
+        raise HTTPException(503, f"Couldn't save follow-ups: {exc}") from exc
+
+
+# ---------------------------------------------------------------- Sequences & A/B
+
+STEP_FIELDS = (
+    "sent",
+    "unique_opened",
+    "unique_replies",
+    "unique_replies_automatic",
+    "unique_clicks",
+)
+
+
+def variant_stats(rows: Any) -> dict[tuple[str, str], dict[str, int]]:
+    out: dict[tuple[str, str], dict[str, int]] = {}
+    for r in rows if isinstance(rows, list) else (rows or {}).get("result") or []:
+        if not isinstance(r, dict) or r.get("step") is None:
+            continue
+        k = (str(r.get("step")), str(r.get("variant") if r.get("variant") is not None else "0"))
+        out[k] = {f: max(0, int(r.get(f) or 0)) for f in STEP_FIELDS}
+    return out
+
+
+def sequence_of(cid: str, name: str, camp: dict[str, Any], steps: Any) -> dict[str, Any]:
+    stats = variant_stats(steps)
+    out_steps = []
+    for seq in (camp or {}).get("sequences") or []:
+        for i, step in enumerate(seq.get("steps") or []):
+            variants = []
+            for j, v in enumerate(step.get("variants") or []):
+                body = to_text({"html": v.get("body") or ""})
+                s = stats.get((str(i), str(j)), {})
+                variants.append(
+                    {
+                        "variant": chr(65 + j) if j < 26 else str(j),
+                        "subject": str(v.get("subject") or ""),
+                        "hook": hook_of(body),
+                        "body": body[:6000],
+                        "disabled": bool(v.get("v_disabled")),
+                        "sent": s.get("sent", 0),
+                        "replies": s.get("unique_replies", 0),
+                        "auto_replies": s.get("unique_replies_automatic", 0),
+                        "opened": s.get("unique_opened", 0),
+                        "clicks": s.get("unique_clicks", 0),
+                    }
+                )
+            out_steps.append(
+                {
+                    "step": i + 1,
+                    "delay": step.get("delay"),
+                    "delay_unit": step.get("delay_unit") or "days",
+                    "variants": variants,
+                }
+            )
+        break  # Instantly campaigns have one sequence
+    return {"id": cid, "name": name, "status": (camp or {}).get("status"), "steps": out_steps}
+
+
+async def _sequence(cid: str, name: str, sem: asyncio.Semaphore) -> dict[str, Any] | None:
+    async with sem:
+        try:
+            camp, steps = await asyncio.gather(instantly.get_campaign(cid), instantly.campaign_steps(cid))
+        except ConnectorError as exc:
+            log.warning("sequence_unreadable", error=str(exc)[:200])
+            return None
+    return sequence_of(cid, name, camp, steps)
+
+
+@router.get("/sequences")
+async def sequences(refresh: bool = False) -> dict[str, Any]:
+    async def load() -> dict[str, Any]:
+        names = await _campaign_names()
+        sem = asyncio.Semaphore(6)
+        rows = await asyncio.gather(*(_sequence(cid, n, sem) for cid, n in names.items()))
+        found = [r for r in rows if r]
+        return {"fetched_at": time.time(), "campaigns": found, "missing": len(rows) - len(found)}
+
+    return await _cached("sequences", refresh, load)
+
+
+# ---------------------------------------------------------------- Deliverability
+
+ACCOUNT_STATUS = {
+    1: "Active",
+    2: "Paused",
+    -1: "Connection error",
+    -2: "Soft bounce error",
+    -3: "Sending error",
+}
+
+
+def account_of(a: dict[str, Any]) -> dict[str, Any]:
+    email = str(a["email"])
+    return {
+        "email": email,
+        "domain": email.split("@")[-1],
+        "status": ACCOUNT_STATUS.get(a.get("status"), f"Status {a.get('status')}"),
+        "ok": a.get("status") == 1,
+        "warmup_on": a.get("warmup_status") == 1,
+        "warmup_score": a.get("stat_warmup_score"),
+        "daily_limit": a.get("daily_limit"),
+        "tracking_domain": a.get("tracking_domain_name"),
+        "tracking_ok": a.get("tracking_domain_status") in (None, "", "CTD_ACTIVE"),
+    }
+
+
+@router.get("/accounts")
+async def accounts(refresh: bool = False) -> dict[str, Any]:
+    async def load() -> dict[str, Any]:
+        rows: list[dict[str, Any]] = []
+        cursor = None
+        for _ in range(20):
+            page = await instantly.list_accounts(starting_after=cursor)
+            items = (page or {}).get("items") or []
+            rows.extend(account_of(a) for a in items if isinstance(a, dict) and a.get("email"))
+            cursor = (page or {}).get("next_starting_after")
+            if not items or not cursor:
+                break
+        return {"fetched_at": time.time(), "accounts": rows}
+
+    return await _cached("accounts", refresh, load)

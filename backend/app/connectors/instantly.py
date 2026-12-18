@@ -2,12 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import httpx
 
 from app.connectors import ConnectorError, path_id
 from app.settings import get_settings
+
+RETRIES_429 = 2
+MAX_WAIT_S = 8.0
+
+
+def _retry_after(r: httpx.Response) -> float:
+    try:
+        wait = float(r.headers.get("retry-after") or 3)
+    except ValueError:
+        wait = 3.0
+    return min(max(wait, 1.0), MAX_WAIT_S)
 
 
 async def _request(method: str, path: str, *, params: dict | None = None, json: Any = None) -> Any:
@@ -18,9 +30,16 @@ async def _request(method: str, path: str, *, params: dict | None = None, json: 
     clean = {k: v for k, v in (params or {}).items() if v not in (None, "")}
     try:
         async with httpx.AsyncClient(base_url=s.INSTANTLY_BASE_URL, timeout=s.HTTP_TIMEOUT_SECONDS) as c:
-            r = await c.request(method, path, params=clean, json=json, headers=headers)
+            for attempt in range(RETRIES_429 + 1):
+                r = await c.request(method, path, params=clean, json=json, headers=headers)
+                if r.status_code != 429 or attempt == RETRIES_429:
+                    break
+                # Some endpoints are rate limited (the email list: 20 a minute): wait as asked, then retry.
+                await asyncio.sleep(_retry_after(r))
     except httpx.HTTPError as exc:
         raise ConnectorError(f"Instantly could not be reached ({type(exc).__name__}).") from exc
+    if r.status_code == 429:
+        raise ConnectorError("Instantly is busy (too many requests this minute). Try again in a minute.")
     if r.status_code >= 400:
         raise ConnectorError(f"Instantly answered {r.status_code}: {r.text[:300]}")
     return r.json() if r.content else {}
@@ -74,6 +93,32 @@ async def pause_campaign(campaign_id: str) -> Any:
 
 async def activate_campaign(campaign_id: str) -> Any:
     return await _request("POST", f"/campaigns/{path_id(campaign_id)}/activate")
+
+
+async def email_page(params: dict[str, Any]) -> Any:
+    """One page of the Unibox (GET /emails) with any of its filters: email_type, search, campaign_id, ..."""
+    return await _request(
+        "GET", "/emails", params={**params, "limit": min(int(params.get("limit") or 100), 100)}
+    )
+
+
+async def get_email(email_id: str) -> Any:
+    return await _request("GET", f"/emails/{path_id(email_id)}")
+
+
+async def mark_thread_read(thread_id: str) -> Any:
+    return await _request("POST", f"/emails/threads/{path_id(thread_id)}/mark-as-read")
+
+
+async def campaign_steps(campaign_id: str) -> Any:
+    """Sent, opened, replies and clicks per step and variant of one campaign."""
+    return await _request("GET", "/campaigns/analytics/steps", params={"campaign_id": campaign_id})
+
+
+async def list_accounts(starting_after: str | None = None, limit: int = 100) -> Any:
+    return await _request(
+        "GET", "/accounts", params={"limit": min(limit, 100), "starting_after": starting_after}
+    )
 
 
 async def create_webhook(*, name: str, url: str, event_type: str, headers: dict[str, str]) -> Any:

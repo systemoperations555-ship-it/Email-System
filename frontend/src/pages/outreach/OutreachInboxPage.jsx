@@ -2,155 +2,59 @@ import React from "react";
 import clsx from "clsx";
 import { Link, useSearchParams } from "react-router-dom";
 import {
+  AlertTriangle as AlertIcon,
   Archive as ArchiveIcon,
   ArchiveRestore as UnarchiveIcon,
   Check as CheckIcon,
+  CheckCircle2 as DoneIcon,
   ChevronDown as ChevronDownIcon,
-  Clock as ClockIcon,
   CornerUpLeft as RepliedIcon,
   Inbox as InboxIcon,
   Mail as MailIcon,
+  RefreshCw as RefreshIcon,
   RotateCcw as ResetIcon,
   Search as SearchIcon,
   Send as SendIcon,
   Sparkles as SparklesIcon,
-  UserPlus as UserPlusIcon,
 } from "lucide-react";
-import { Badge, EmptyState, KeyValues, PageHeader, StatStrip } from "../../components/ui.jsx";
-import { EMAIL_CAMPAIGNS, applyEventLink, useEventMap } from "../../lib/eventMap.js";
-import { xn } from "../../data/seed.js";
-import { Xi, ir, js, zb } from "../../lib/core.js";
+import { Badge, EmptyState, PageHeader, StatStrip } from "../../components/ui.jsx";
+import { applyEventLink, useEventMap } from "../../lib/eventMap.js";
+import { ago } from "../../lib/brain.js";
+import {
+  CATEGORIES,
+  CATEGORY,
+  loadThread,
+  markThreadRead,
+  needsReply,
+  sendReply,
+  setThreadState,
+  useInbox,
+} from "../../lib/outreachLive.js";
 
+// Kept for pages that still import it (Overview, Brain, Approval Center). Live replies come from useInbox().
+export const CONVERSATIONS = [];
 
-/* ---------------------------------------------------------------- */
-/* Categories                                                        */
-/* ---------------------------------------------------------------- */
-
-const CATS = [
-  { key: "interested", label: "Interested", short: "Interested", tone: "good", dot: "bg-current text-success" },
-  { key: "follow_up", label: "Follow-up required", short: "Follow-up", tone: "warn", dot: "bg-current text-warning" },
-  { key: "not_interested", label: "Not interested", short: "Not interested", tone: "bad", dot: "bg-current text-danger" },
-  { key: "no_response", label: "No response", short: "No response", tone: "neutral", dot: "bg-sub/50" },
-  { key: "meeting_requested", label: "Meeting requested", short: "Meeting", tone: "brand", dot: "bg-accent" },
-  { key: "converted", label: "Converted", short: "Converted", tone: "neutral", dot: "bg-ink" },
-];
-const CAT = Object.fromEntries(CATS.map((c) => [c.key, c]));
-
-/*
-  Auto-categorisation. Reads the classifier's intent plus the message text,
-  first matching rule wins:
-    1. We emailed and they never answered            -> No response
-    2. Unsubscribe / remove me / complaint           -> Not interested
-    3. Registered / applied / approved               -> Converted
-    4. Meeting, call, demo, sponsor, "who should I talk to" -> Meeting requested
-    5. "Interested"                                  -> Interested
-    6. Not available, reconnect, referral, later, out of office -> Follow-up required
-    7. Otherwise by sentiment: positive -> Interested, negative -> Not interested, else Follow-up
-*/
-function autoCategory(m) {
-  if (m.noReply) return "no_response";
-  const text = `${m.intent} ${m.snippet}`.toLowerCase();
-  if (/unsubscribe|remove me|complaint|stop emailing|not interested/.test(text)) return "not_interested";
-  if (/\b(registered|applied|approved)\b/.test(text)) return "converted";
-  if (/\b(meeting|call|demo|sponsor\w*)\b|who should i talk to/.test(text)) return "meeting_requested";
-  if (/\binterested\b/.test(text)) return "interested";
-  if (/not available|reconnect|referral|later|out of office|next one/.test(text)) return "follow_up";
-  if (m.sentiment === "Positive") return "interested";
-  if (m.sentiment === "Negative") return "not_interested";
-  return "follow_up";
-}
-
-/* ---------------------------------------------------------------- */
-/* Data                                                              */
-/* ---------------------------------------------------------------- */
-
-const agoMins = (received = "") => {
-  const m = received.match(/(\d+)\s*(min|h|d)/);
-  if (!m) return 0;
-  return Number(m[1]) * ({ min: 1, h: 60, d: 1440 })[m[2]];
-};
-
-/*
-  Email replies, newest first. Empty until replies sync from Instantly.
-  Fields: id, lead, intent, snippet, received ("5 min", "2 h", "1 d"), draft, campaign, plus
-    noReply   – we emailed and they never answered
-    weReplied – we already answered; ourReply holds what we sent
-    archived  – archived
-*/
-const REPLIES = [];
-export const CONVERSATIONS = REPLIES
-  .map((m, i) => ({ m, i }))
-  .sort((a, b) => agoMins(a.m.received) - agoMins(b.m.received) || a.i - b.i)
-  .map(({ m }) => m);
-
-const initials = (name = "") => name.split(/\s+/).map((w) => w[0]).filter(Boolean).join("").slice(0, 2).toUpperCase();
-/* The campaign a reply came from decides which event link it may carry (Event Map):
-   taken from the conversation, else the campaign that invites to the lead's event. */
-const campaignFor = (m, person) =>
-  m.campaign ??
-  (EMAIL_CAMPAIGNS.find((c) => c.channel === "Instantly" && person?.event && c.event === person.event) ??
-    EMAIL_CAMPAIGNS.find((c) => person?.event && c.event === person.event))?.id ??
-  null;
-const campaignName = (id) => EMAIL_CAMPAIGNS.find((c) => c.id === id)?.name ?? null;
-
-const personOf = (m) => zb.find((l) => l.id === m.lead) ?? (m.name ? { name: m.name, company: m.company } : null);
-const ownerName = (m) => ir[m.owner]?.name ?? xn.find((p) => p.id === m.owner)?.name ?? m.owner;
-
-const catFilter = (key) => { const cat = CATS.find((c) => c.key === key); return { key, label: cat.label, cat, test: (c) => !c.archived && c.category === key }; };
 const FILTERS = [
-  { key: "all", label: "All emails", icon: InboxIcon, test: (c) => !c.archived },
-  { key: "approval", label: "Reply approval waiting", icon: ClockIcon, test: (c) => c.awaitingApproval },
-  catFilter("interested"),
-  catFilter("follow_up"),
-  catFilter("not_interested"),
-  { key: "replied", label: "Replied", icon: RepliedIcon, test: (c) => !c.archived && c.replied },
-  catFilter("no_response"),
-  catFilter("meeting_requested"),
-  catFilter("converted"),
-  { key: "archived", label: "Archived", icon: ArchiveIcon, test: (c) => c.archived },
+  { key: "all", label: "All replies", test: (t) => !t.archived },
+  { key: "needs_reply", label: "Needs reply", test: needsReply },
+  { key: "unread", label: "Unread", test: (t) => !t.archived && t.unread },
+  ...CATEGORIES.map((c) => ({ key: c.key, label: c.label, cat: c, test: (t) => !t.archived && t.category === c.key })),
+  { key: "answered", label: "Answered", test: (t) => !t.archived && (t.answered || t.done) },
+  { key: "archived", label: "Archived", test: (t) => t.archived },
 ];
 
-/* Manual overrides, persisted per browser. */
-const STORE_KEY = "fnf.emailInbox.v1";
-const EMPTY_STORE = { cat: {}, archived: {}, sent: {} };
-function loadStore() {
-  try {
-    const v = JSON.parse(localStorage.getItem(STORE_KEY) ?? "null");
-    if (!v || typeof v !== "object") return EMPTY_STORE;
-    return { cat: { ...v.cat }, archived: { ...v.archived }, sent: { ...v.sent } };
-  } catch {
-    return EMPTY_STORE;
-  }
-}
-function saveStore(store) {
-  try {
-    localStorage.setItem(STORE_KEY, JSON.stringify(store));
-  } catch {
-    /* storage unavailable: overrides last for this session only */
-  }
-}
-const without = (obj, key) => {
-  const next = { ...obj };
-  delete next[key];
-  return next;
-};
-
-/* ---------------------------------------------------------------- */
-/* Pieces                                                            */
-/* ---------------------------------------------------------------- */
+const initials = (s = "") =>
+  (s.includes("@") ? s.split("@")[0].replace(/[._-]+/g, " ") : s)
+    .split(/\s+/).map((w) => w[0]).filter(Boolean).join("").slice(0, 2).toUpperCase() || "?";
+const when = (iso) => (iso ? new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "");
 
 function Dot({ cat }) {
   return <span className={clsx("h-2 w-2 shrink-0 rounded-full", cat.dot)} aria-hidden="true" />;
 }
 
 function CategoryBadge({ category }) {
-  const cat = CAT[category];
-  return (
-    <Badge tone={cat.tone}>
-      <Dot cat={cat} />
-      {cat.short}
-    </Badge>
-  );
+  const cat = CATEGORY[category] ?? CATEGORY.other;
+  return <Badge tone={cat.tone}><Dot cat={cat} />{cat.label}</Badge>;
 }
 
 function Avatar({ name, size = 36 }) {
@@ -165,16 +69,10 @@ function Avatar({ name, size = 36 }) {
   );
 }
 
-function FilterMark({ filter, active }) {
-  if (filter.cat) return <span className="flex w-[15px] shrink-0 justify-center"><Dot cat={filter.cat} /></span>;
-  const Icon = filter.icon;
-  return <Icon size={15} className={clsx("shrink-0", active ? "text-accent" : "text-sub")} />;
-}
-
 function CategoryMenu({ value, auto, overridden, onPick, onReset }) {
   const [open, setOpen] = React.useState(false);
   const ref = React.useRef(null);
-  const cat = CAT[value];
+  const cat = CATEGORY[value] ?? CATEGORY.other;
 
   React.useEffect(() => {
     if (!open) return undefined;
@@ -189,33 +87,19 @@ function CategoryMenu({ value, auto, overridden, onPick, onReset }) {
   }, [open]);
 
   const pick = (fn) => { fn(); setOpen(false); };
+  const item = "flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[13px] text-ink transition-colors duration-150 hover:bg-muted motion-reduce:transition-none";
 
   return (
     <div ref={ref} className="relative">
-      <button
-        type="button"
-        className="btn !gap-1.5 !px-2.5 !py-1 !text-xs"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        title="Move to another category"
-        onClick={() => setOpen((o) => !o)}
-      >
-        <Dot cat={cat} />
-        {cat.label}
-        <ChevronDownIcon size={13} className="text-sub" />
+      <button type="button" className="btn !gap-1.5 !px-2.5 !py-1 !text-xs" aria-haspopup="menu" aria-expanded={open}
+        title="Move to another category (shared with your team)" onClick={() => setOpen((o) => !o)}>
+        <Dot cat={cat} />{cat.label}<ChevronDownIcon size={13} className="text-sub" />
       </button>
       {open && (
         <div role="menu" aria-label="Move to" className="absolute left-0 top-full z-20 mt-1 w-60 rounded-[12px] border border-line bg-panel p-1 shadow-lg">
           <div className="px-2.5 pb-1 pt-1.5 text-xs text-sub">Move to…</div>
-          {CATS.map((c) => (
-            <button
-              key={c.key}
-              type="button"
-              role="menuitemradio"
-              aria-checked={c.key === value}
-              onClick={() => pick(() => onPick(c.key))}
-              className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[13px] text-ink transition-colors duration-150 hover:bg-muted motion-reduce:transition-none"
-            >
+          {CATEGORIES.map((c) => (
+            <button key={c.key} type="button" role="menuitemradio" aria-checked={c.key === value} onClick={() => pick(() => onPick(c.key))} className={item}>
               <Dot cat={c} />
               <span className="min-w-0 flex-1 truncate">{c.label}</span>
               {c.key === auto && c.key !== value && <span className="text-xs text-sub">Auto</span>}
@@ -225,15 +109,10 @@ function CategoryMenu({ value, auto, overridden, onPick, onReset }) {
           {overridden && (
             <React.Fragment>
               <div className="my-1 border-t border-line" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => pick(onReset)}
-                className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[13px] text-ink transition-colors duration-150 hover:bg-muted motion-reduce:transition-none"
-              >
+              <button type="button" role="menuitem" onClick={() => pick(onReset)} className={item}>
                 <ResetIcon size={14} className="shrink-0 text-sub" />
                 <span className="min-w-0 flex-1 truncate">Reset to auto</span>
-                <span className="text-xs text-sub">{CAT[auto].label}</span>
+                <span className="text-xs text-sub">{CATEGORY[auto]?.label}</span>
               </button>
             </React.Fragment>
           )}
@@ -243,391 +122,338 @@ function CategoryMenu({ value, auto, overridden, onPick, onReset }) {
   );
 }
 
-function Message({ from, time, children, ours }) {
+const LABEL = { in: null, out: "Campaign email", reply: "Your reply" };
+
+function Message({ m, leadName }) {
+  const ours = m.direction !== "in";
+  const step = m.step ? Number(String(m.step).split("_")[1] ?? NaN) : NaN;
   return (
     <article className={clsx("rounded-[12px] border p-4", ours ? "border-accent/15 bg-accent/5" : "border-line/70 bg-muted/50")}>
       <div className="flex items-baseline justify-between gap-3 text-[13px]">
-        <span className="min-w-0 truncate font-semibold text-ink">{from}</span>
-        <span className="shrink-0 text-xs text-sub">{time}</span>
+        <span className="min-w-0 truncate font-semibold text-ink">
+          {m.direction === "in" ? leadName : m.account || m.from_email || "You"}
+          {LABEL[m.direction] && (
+            <span className="ml-2 font-normal text-sub">
+              {LABEL[m.direction]}{m.direction === "out" && Number.isFinite(step) ? ` · step ${step + 1}` : ""}
+            </span>
+          )}
+        </span>
+        <span className="shrink-0 text-xs text-sub" title={when(m.at)}>{when(m.at)}</span>
       </div>
-      <p className="mt-2.5 whitespace-pre-wrap break-words text-[14px] leading-relaxed text-ink">{children}</p>
+      {m.subject && <div className="mt-1 truncate text-xs text-sub">{m.subject}</div>}
+      <p className="mt-2.5 whitespace-pre-wrap break-words text-[14px] leading-relaxed text-ink">
+        {m.text || <span className="text-sub">(No text: the email may only contain an image or an attachment.)</span>}
+      </p>
     </article>
   );
 }
 
-/* ---------------------------------------------------------------- */
-/* Page                                                              */
-/* ---------------------------------------------------------------- */
-
 function OutreachInboxPage() {
+  const inbox = useInbox();
   const [searchParams, setSearchParams] = useSearchParams();
-  const filter = FILTERS.some((f) => f.key === searchParams.get("filter")) ? searchParams.get("filter") : "all";
-  const setFilter = (key) => setSearchParams(key === "all" ? {} : { filter: key }, { replace: true });
+  const filter = FILTERS.some((f) => f.key === searchParams.get("filter")) ? searchParams.get("filter") : "needs_reply";
+  const setFilter = (key) => setSearchParams(key === "needs_reply" ? {} : { filter: key }, { replace: true });
   const [query, setQuery] = React.useState("");
-  const [selectedId, setSelectedId] = React.useState(CONVERSATIONS[0]?.id ?? null);
-  const [store, setStore] = React.useState(loadStore);
+  const [campaign, setCampaign] = React.useState("");
+  const [selectedId, setSelectedId] = React.useState(null);
+  const [local, setLocal] = React.useState({}); // changes made here, shown before the next reload
+  const [thread, setThread] = React.useState({ id: null, messages: null, error: null });
   const [drafts, setDrafts] = React.useState({});
+  const [sending, setSending] = React.useState(null);
+  const [result, setResult] = React.useState({});
+  const [actionError, setActionError] = React.useState(null);
   const { map: eventMap } = useEventMap();
-  // A conversation that a manual change moved out of the current filter stays
-  // visible (with a note) until another conversation or filter is picked.
-  const [pinned, setPinned] = React.useState(null);
-  const { open: openRecord } = Xi();
   const rowRefs = React.useRef({});
 
-  React.useEffect(() => { saveStore(store); }, [store]);
-
-  const convos = React.useMemo(() => CONVERSATIONS.map((m) => {
-    const auto = autoCategory(m);
-    const manual = CAT[store.cat[m.id]] ? store.cat[m.id] : null;
-    const archived = m.id in store.archived ? !!store.archived[m.id] : !!m.archived;
-    const replied = !!store.sent[m.id] || !!m.weReplied;
-    return {
-      ...m,
-      person: personOf(m),
-      auto,
-      category: manual ?? auto,
-      overridden: !!manual,
-      archived,
-      replied,
-      sentText: store.sent[m.id] ?? m.ourReply ?? null,
-      campaignId: campaignFor(m, personOf(m)),
-      needsReply: !archived && !replied && !m.noReply && m.slaMins > 0,
-      // A drafted reply is ready and waits for a person to approve it before anything is sent.
-      awaitingApproval: !archived && !replied && !m.noReply && !!m.draft && !m.draft.startsWith("("),
-    };
-  }), [store]);
+  const all = React.useMemo(
+    () => (inbox.data?.threads ?? []).map((t) => ({ ...t, ...(local[t.id] ?? {}) })),
+    [inbox.data, local]
+  );
+  const campaigns = React.useMemo(
+    () => [...new Set(all.map((t) => t.campaign).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
+    [all]
+  );
 
   const activeFilter = FILTERS.find((f) => f.key === filter) ?? FILTERS[0];
-  const countFor = (f) => convos.filter(f.test).length;
-
   const q = query.trim().toLowerCase();
-  const matches = (c) => !q || [c.person?.name, c.person?.company, c.snippet, c.intent].some((v) => v && v.toLowerCase().includes(q));
-  const rows = convos.filter((c) => (activeFilter.test(c) || pinned?.id === c.id) && matches(c));
-  const inFilter = rows.filter(activeFilter.test).length;
+  const scoped = all.filter((t) => (!campaign || t.campaign === campaign)
+    && (!q || [t.name, t.lead, t.company, t.subject, t.preview, t.campaign].some((v) => v && v.toLowerCase().includes(q))));
+  const countFor = (f) => scoped.filter(f.test).length;
+  const rows = scoped.filter(activeFilter.test);
+  const msg = rows.find((t) => t.id === selectedId) ?? (selectedId ? all.find((t) => t.id === selectedId) : null) ?? rows[0] ?? null;
 
-  const msg = rows.find((c) => c.id === selectedId) ?? rows[0] ?? null;
-  const lead = msg?.person ?? null;
-  const pinNote = msg && pinned?.id === msg.id ? pinned.note : null;
-
-  const chooseFilter = (key) => {
-    setFilter(key);
-    setPinned(null);
-  };
+  // Load the whole conversation when one is opened; mark it read in Instantly.
+  React.useEffect(() => {
+    if (!msg?.id) return undefined;
+    let alive = true;
+    setThread({ id: msg.id, messages: null, error: null });
+    loadThread(msg.id)
+      .then((messages) => alive && setThread({ id: msg.id, messages, error: null }))
+      .catch((e) => alive && setThread({ id: msg.id, messages: null, error: e.message }));
+    if (msg.unread) {
+      markThreadRead(msg.id).then(() => alive && setLocal((l) => ({ ...l, [msg.id]: { ...l[msg.id], unread: false } }))).catch(() => {});
+    }
+    return () => { alive = false; };
+    // Only when another conversation is opened.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [msg?.id]);
 
   const select = (id, focus) => {
     setSelectedId(id);
-    if (pinned && pinned.id !== id) setPinned(null);
+    setActionError(null);
     if (focus) rowRefs.current[id]?.focus();
   };
 
   const onListKey = (e) => {
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-    if (!rows.length) return;
+    if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || !rows.length) return;
     e.preventDefault();
-    const i = msg ? rows.findIndex((c) => c.id === msg.id) : -1;
+    const i = msg ? rows.findIndex((t) => t.id === msg.id) : -1;
     const next = e.key === "ArrowDown" ? Math.min(rows.length - 1, i + 1) : Math.max(0, i - 1);
     select(rows[next].id, true);
   };
 
-  // Keep the conversation on screen if a manual change moves it out of view.
-  const keepInView = (c, next, note) => {
-    setSelectedId(c.id);
-    setPinned(activeFilter.test(next) ? null : { id: c.id, note });
+  // Save a team-shared change (category, archived, done); show it at once, undo it if saving fails.
+  const change = async (t, patch, shown) => {
+    setActionError(null);
+    setLocal((l) => ({ ...l, [t.id]: { ...l[t.id], ...shown } }));
+    try {
+      await setThreadState(t.id, patch);
+    } catch (e) {
+      setLocal((l) => ({ ...l, [t.id]: Object.fromEntries(Object.keys(shown).map((k) => [k, t[k]])) }));
+      setActionError(`Couldn't save: ${e.message}`);
+    }
+  };
+  const setCategory = (t, key) => change(t, { category: key }, { category: key, category_set: key !== t.auto_category });
+  const resetCategory = (t) => change(t, { category: "" }, { category: t.auto_category, category_set: false });
+  const toggleArchive = (t) => change(t, { archived: !t.archived }, { archived: !t.archived });
+  const toggleDone = (t) => change(t, { done: !t.done }, { done: !t.done });
+
+  const draft = msg ? drafts[msg.id] ?? "" : "";
+  const linkCheck = msg && draft.trim() ? applyEventLink(draft, msg.campaign_id, eventMap) : null;
+  const sent = msg ? result[msg.id] : null;
+
+  const send = async (t) => {
+    const check = applyEventLink(drafts[t.id] ?? "", t.campaign_id, eventMap);
+    if (check.blocked || !check.text.trim()) return;
+    setSending(t.id);
+    setActionError(null);
+    try {
+      const r = await sendReply(t.email_id, check.text);
+      setResult((x) => ({ ...x, [t.id]: r }));
+      if (r.status === "done") {
+        setDrafts((d) => ({ ...d, [t.id]: "" }));
+        setLocal((l) => ({ ...l, [t.id]: { ...l[t.id], answered: true } }));
+        loadThread(t.id).then((messages) => setThread({ id: t.id, messages, error: null })).catch(() => {});
+      }
+    } catch (e) {
+      setActionError(e.message);
+    } finally {
+      setSending(null);
+    }
   };
 
-  const setCategory = (c, key) => {
-    setStore((s) => ({ ...s, cat: key === c.auto ? without(s.cat, c.id) : { ...s.cat, [c.id]: key } }));
-    keepInView(c, { ...c, category: key }, `Moved to ${CAT[key].label}`);
-  };
-
-  const resetCategory = (c) => {
-    setStore((s) => ({ ...s, cat: without(s.cat, c.id) }));
-    keepInView(c, { ...c, category: c.auto }, `Moved to ${CAT[c.auto].label}`);
-  };
-
-  const toggleArchive = (c) => {
-    const next = !c.archived;
-    const original = !!CONVERSATIONS.find((m) => m.id === c.id)?.archived;
-    setStore((s) => ({ ...s, archived: next === original ? without(s.archived, c.id) : { ...s.archived, [c.id]: next } }));
-    keepInView(c, { ...c, archived: next }, next ? "Archived" : `Moved back to ${CAT[c.category].label}`);
-  };
-
-  const send = (c) => {
-    const check = applyEventLink(drafts[c.id] ?? c.draft, c.campaignId, eventMap);
-    if (check.blocked) return; // the button is disabled too; this is the second check
-    const text = check.text;
-    setStore((s) => ({ ...s, sent: { ...s.sent, [c.id]: text } }));
-    keepInView(c, { ...c, replied: true }, "Reply sent");
-  };
-
-  const openLead = () => lead?.id && openRecord({ kind: "person", id: lead.id, label: lead.name });
-  const leadContext = lead?.id && [
-    ["Stage", lead.stage],
-    ["Tier", lead.tier],
-    ["Source", lead.source],
-    ["Event", lead.event && js[lead.event]?.name],
-  ];
-
-  const linkCheck = msg && !msg.replied ? applyEventLink(drafts[msg.id] ?? msg.draft ?? "", msg.campaignId, eventMap) : null;
-
-  const allCount = countFor(FILTERS[0]);
-  const needsReplyCount = convos.filter((c) => c.needsReply).length;
+  const total = all.filter((t) => !t.archived).length;
+  const needs = all.filter(needsReply).length;
+  const byCat = (k) => all.filter((t) => !t.archived && t.category === k).length;
+  const leadName = msg ? msg.name || msg.lead : "";
 
   return (
     <React.Fragment>
-      <PageHeader title="Inbox" sub="Every reply to your email outreach, sorted by intent, with a drafted response ready to review." />
+      <PageHeader
+        title="Inbox"
+
+        actions={
+          <React.Fragment>
+          {inbox.data && (
+            <span className="text-xs text-sub" title="Every reply Instantly received, out-of-office and automatic replies included. Updates by itself.">
+              {inbox.data.received} replies read · updated {ago(new Date(inbox.data.fetched_at * 1000).toISOString())}
+            </span>
+          )}
+          <button type="button" className="btn" onClick={() => inbox.reload(true)} disabled={inbox.busy} title="Read Instantly again now">
+            <RefreshIcon size={14} className={clsx(inbox.busy && "animate-spin motion-reduce:animate-none")} />
+            {inbox.busy ? "Refreshing…" : "Refresh"}
+          </button>
+          </React.Fragment>
+        }
+      />
       <StatStrip
         items={[
-          { label: "All emails", value: allCount },
-          { label: "Needs reply", value: needsReplyCount, tone: needsReplyCount ? "warn" : undefined },
-          { label: "Reply approval waiting", value: countFor(FILTERS.find((f) => f.key === "approval")), tone: "warn" },
-          { label: "Interested", value: countFor(FILTERS.find((f) => f.key === "interested")), tone: "good" },
-          { label: "Meeting requested", value: countFor(FILTERS.find((f) => f.key === "meeting_requested")) },
-          { label: "Converted", value: countFor(FILTERS.find((f) => f.key === "converted")), tone: "good" },
+          { label: "Conversations", value: total },
+          { label: "Needs reply", value: needs, tone: needs ? "warn" : undefined },
+          { label: "Interested", value: byCat("interested"), tone: "good" },
+          { label: "Meeting requested", value: byCat("meeting_requested") },
+          { label: "Questions", value: byCat("question") },
+          { label: "Out of office", value: byCat("out_of_office") },
         ]}
       />
 
+      {inbox.error && (
+        <div role="alert" className="mb-3 flex items-start gap-2 rounded-[10px] border border-warning/30 bg-warning/5 px-3 py-2 text-[13px] text-ink">
+          <AlertIcon size={15} className="mt-0.5 shrink-0 text-warning" />
+          <span>
+            {inbox.data ? "Couldn't refresh, showing the last copy: " : "Couldn't load the inbox: "}{inbox.error}
+            {/isn't connected/i.test(inbox.error) && <React.Fragment> <Link to="/settings/integrations" className="font-medium underline">Open Integrations</Link></React.Fragment>}
+          </span>
+        </div>
+      )}
+
       <div className="card flex flex-col overflow-hidden lg:h-[calc(100vh-196px)] lg:min-h-[560px]">
-        {/* Filters: one horizontal tab bar across the top */}
         <div role="tablist" aria-label="Inbox filters" className="inbox-tabs scroll-thin shrink-0 border-b border-line">
           {FILTERS.map((f) => {
             const active = filter === f.key;
             return (
-              <button
-                key={f.key}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => chooseFilter(f.key)}
-                className={clsx("inbox-tab", active && "is-active")}
-              >
-                <FilterMark filter={f} active={active} />
+              <button key={f.key} type="button" role="tab" aria-selected={active} onClick={() => setFilter(f.key)} className={clsx("inbox-tab", active && "is-active")}>
+                {f.cat && <span className="flex w-[15px] shrink-0 justify-center"><Dot cat={f.cat} /></span>}
                 <span>{f.label}</span>
                 <span className="inbox-tab-count num">{countFor(f)}</span>
               </button>
             );
           })}
         </div>
-        <div className="grid min-h-0 flex-1 lg:grid-cols-[360px_1fr]">
-        {/* Conversation list */}
-        <div className="flex min-h-0 flex-col border-b border-line lg:border-b-0 lg:border-r">
-          <div className="shrink-0 space-y-2.5 border-b border-line p-3">
-            <div className="relative">
-              <SearchIcon size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sub" />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search name, company or message"
-                aria-label="Search conversations"
-                className="ctl w-full pl-8"
-              />
+        <div className="grid min-h-0 flex-1 lg:grid-cols-[380px_1fr]">
+          <div className="flex min-h-0 flex-col border-b border-line lg:border-b-0 lg:border-r">
+            <div className="shrink-0 space-y-2 border-b border-line p-3">
+              <div className="relative">
+                <SearchIcon size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sub" />
+                <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name, email, company or message"
+                  aria-label="Search conversations" className="ctl w-full pl-8" />
+              </div>
+              <select className="ctl w-full" value={campaign} onChange={(e) => setCampaign(e.target.value)} aria-label="Campaign">
+                <option value="">All campaigns ({campaigns.length})</option>
+                {campaigns.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+              <div className="flex items-center justify-between text-xs text-sub">
+                <span className="truncate font-medium text-ink">{activeFilter.label}</span>
+                <span className="num shrink-0">{rows.length}</span>
+              </div>
             </div>
-            <div className="flex items-center justify-between text-xs text-sub">
-              <span className="truncate font-medium text-ink" title={activeFilter.label}>{activeFilter.label}</span>
-              <span className="num shrink-0">{inFilter} of {countFor(activeFilter)}</span>
-            </div>
-          </div>
 
-          <div className="scroll-thin min-h-0 flex-1 overflow-y-auto max-lg:max-h-[420px]" onKeyDown={onListKey}>
-            {rows.length === 0 ? (
-              <EmptyState icon={InboxIcon} title="No conversations here">
-                {q ? "Nothing matches your search in this filter." : `Nothing in ${activeFilter.label.toLowerCase()} right now.`}
-              </EmptyState>
-            ) : (
-              <ul className="divide-y divide-line" aria-label="Conversations">
-                {rows.map((c) => {
-                  const active = msg?.id === c.id;
-                  const note = pinned?.id === c.id ? pinned.note : null;
-                  return (
-                    <li key={c.id}>
-                      <button
-                        type="button"
-                        ref={(el) => { rowRefs.current[c.id] = el; }}
-                        onClick={() => select(c.id)}
-                        aria-current={active ? "true" : undefined}
-                        className={clsx(
-                          "block w-full px-4 py-3 text-left outline-none transition-colors duration-150 focus-visible:bg-accent/5 motion-reduce:transition-none",
-                          active ? "bg-accent/5" : "hover:bg-muted/60",
-                          note && "opacity-80"
-                        )}
-                      >
-                        <div className="flex items-start gap-3">
-                          <Avatar name={c.person?.name} size={32} />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-baseline justify-between gap-2">
-                              <span className={clsx("truncate text-[13.5px] text-ink", c.needsReply ? "font-semibold" : "font-normal")}>
-                                {c.person?.name ?? "Unknown contact"}
-                              </span>
-                              <span className="shrink-0 text-[11.5px] text-sub">{c.received}</span>
+            <div className="scroll-thin min-h-0 flex-1 overflow-y-auto max-lg:max-h-[420px]" onKeyDown={onListKey}>
+              {inbox.state === "loading" ? (
+                <div className="space-y-3 p-4" aria-busy="true" aria-label="Loading replies">
+                  {[0, 1, 2, 3, 4].map((i) => <div key={i} className="h-14 animate-pulse rounded-[10px] bg-muted motion-reduce:animate-none" />)}
+                </div>
+              ) : rows.length === 0 ? (
+                <EmptyState icon={InboxIcon} title="No conversations here">
+                  {q || campaign ? "Nothing matches your search or campaign in this filter." : `Nothing in ${activeFilter.label.toLowerCase()} right now.`}
+                </EmptyState>
+              ) : (
+                <ul className="divide-y divide-line" aria-label="Conversations">
+                  {rows.slice(0, 400).map((t) => {
+                    const active = msg?.id === t.id;
+                    return (
+                      <li key={t.id}>
+                        <button type="button" ref={(el) => { rowRefs.current[t.id] = el; }} onClick={() => select(t.id)} aria-current={active ? "true" : undefined}
+                          className={clsx("block w-full px-4 py-3 text-left outline-none transition-colors duration-150 focus-visible:bg-accent/5 motion-reduce:transition-none",
+                            active ? "bg-accent/5" : "hover:bg-muted/60")}>
+                          <div className="flex items-start gap-3">
+                            <Avatar name={t.name || t.lead} size={32} />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className={clsx("truncate text-[13.5px] text-ink", t.unread || needsReply(t) ? "font-semibold" : "font-normal")}>
+                                  {t.name || t.lead}
+                                </span>
+                                <span className="shrink-0 text-[11.5px] text-sub" title={when(t.received_at)}>{ago(t.received_at)}</span>
+                              </div>
+                              <div className="truncate text-xs text-sub">{t.campaign || t.company}</div>
+                              <div className={clsx("mt-0.5 line-clamp-2 text-[13px]", needsReply(t) ? "text-ink" : "text-sub")}>{t.preview || t.subject}</div>
+                              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                <CategoryBadge category={t.category} />
+                                {t.answered && <Badge tone="good"><RepliedIcon size={11} />Answered</Badge>}
+                                {t.done && !t.answered && <Badge>Done</Badge>}
+                                {t.unread && <Badge tone="brand">Unread</Badge>}
+                                {t.replies > 1 && <span className="text-[11px] text-sub">{t.replies} replies</span>}
+                              </div>
                             </div>
-                            <div className={clsx("mt-0.5 truncate text-[13px]", c.needsReply ? "text-ink" : "text-sub")}>
-                              {c.noReply && <span className="text-sub">You: </span>}
-                              {c.snippet}
-                            </div>
-                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                              <CategoryBadge category={c.category} />
-                              {c.replied && <Badge>Replied</Badge>}
-                              {c.archived && filter !== "archived" && <Badge>Archived</Badge>}
-                            </div>
-                            {note && <div className="mt-1.5 text-xs text-accent">{note}</div>}
                           </div>
-                        </div>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        </div>
-
-        {/* Reading pane */}
-        <section aria-label="Conversation" className="flex min-h-0 min-w-0 flex-col">
-          {!msg ? (
-            <div className="flex flex-1 items-center justify-center p-8">
-              <EmptyState icon={MailIcon} title="Select a conversation">
-                Pick a conversation from the list to read it and review the drafted response.
-              </EmptyState>
-            </div>
-          ) : (
-            <React.Fragment>
-              <header className="flex shrink-0 items-start gap-3 border-b border-line px-5 py-4">
-                <Avatar name={lead?.name} />
-                <div className="min-w-0 flex-1">
-                  <h2 className="truncate text-[16px] font-semibold leading-snug text-ink">
-                    <button type="button" className="transition-colors hover:text-accent" onClick={openLead} title="Open lead record">
-                      {lead?.name ?? "Unknown contact"}{lead?.company ? ` · ${lead.company}` : ""}
-                    </button>
-                  </h2>
-                  <div className="truncate text-[13px] text-sub">
-                    {msg.noReply ? `Last emailed ${msg.received} · ${msg.intent}` : `Received ${msg.received}`}
-                  </div>
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    <CategoryMenu
-                      value={msg.category}
-                      auto={msg.auto}
-                      overridden={msg.overridden}
-                      onPick={(key) => setCategory(msg, key)}
-                      onReset={() => resetCategory(msg)}
-                    />
-                    <span className="inline-flex items-center gap-1 text-xs text-sub">
-                      {msg.overridden ? "Set by you" : <React.Fragment><SparklesIcon size={12} className="text-accent" />Auto</React.Fragment>}
-                    </span>
-                    {msg.replied && <Badge tone="good">Replied</Badge>}
-                    {msg.archived && <Badge>Archived</Badge>}
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    aria-label={msg.archived ? "Unarchive" : "Archive"}
-                    title={msg.archived ? "Unarchive" : "Archive"}
-                    onClick={() => toggleArchive(msg)}
-                  >
-                    {msg.archived ? <UnarchiveIcon size={16} /> : <ArchiveIcon size={16} />}
-                  </button>
-                  <button type="button" className="icon-btn" aria-label="Assign" title="Assign"><UserPlusIcon size={16} /></button>
-                  <button type="button" className="icon-btn" aria-label="Snooze" title="Snooze"><ClockIcon size={16} /></button>
-                </div>
-              </header>
-
-              {pinNote && (
-                <div role="status" className="shrink-0 border-b border-line bg-accent/5 px-5 py-2 text-xs text-accent">
-                  {pinNote}. It stays here until you open another conversation.
-                </div>
+                        </button>
+                      </li>
+                    );
+                  })}
+                  {rows.length > 400 && <li className="px-4 py-3 text-xs text-sub">Showing the newest 400. Search or pick a campaign to narrow the list.</li>}
+                </ul>
               )}
+            </div>
+          </div>
 
-              <div className="flex min-h-0 flex-1">
-                <div className="scroll-thin min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto px-5 py-5">
-                  {/* Thread */}
-                  {msg.noReply ? (
-                    <React.Fragment>
-                      <Message from="You" time={msg.received} ours>{msg.snippet}</Message>
-                      <p className="text-xs text-sub">{msg.intent}. Nothing back from {lead?.name?.split(" ")[0] ?? "them"} yet.</p>
-                    </React.Fragment>
-                  ) : (
-                    <Message from={lead?.name ?? "Unknown contact"} time={msg.received}>{msg.snippet}</Message>
-                  )}
-                  {msg.sentText && <Message from="You" time={store.sent[msg.id] ? "Just now" : "Replied"} ours>{msg.sentText}</Message>}
-
-                  {/* AI analysis */}
-                  <div className="!mt-5">
-                    <div className="mb-2 flex items-center gap-1.5 text-[13px] font-semibold text-ink">
-                      <SparklesIcon size={14} className="text-accent" />AI analysis
-                    </div>
-                    <dl className="grid grid-cols-2 gap-x-4 gap-y-3 md:grid-cols-4">
-                      {[
-                        ["Intent", msg.intent],
-                        ["Sentiment", msg.sentiment],
-                        ["Entities", msg.entities],
-                        ["Confidence", `${Math.round(msg.confidence * 100)}%`],
-                      ].map(([k, v]) => (
-                        <div key={k} className="min-w-0">
-                          <dt className="text-xs text-sub">{k}</dt>
-                          <dd className={clsx("mt-0.5 text-[13px] text-ink", k === "Confidence" && "num")}>{v}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  </div>
-
-                  {/* Lead context below 2xl */}
-                  {leadContext && (
-                    <div className="!mt-5 border-t border-line pt-4 2xl:hidden">
-                      <div className="mb-2 text-[13px] font-semibold text-ink">Lead context</div>
-                      <KeyValues items={leadContext} />
-                    </div>
-                  )}
-                </div>
-
-                {/* Lead context sidebar on 2xl */}
-                {leadContext && (
-                  <aside className="scroll-thin hidden w-[240px] shrink-0 overflow-y-auto border-l border-line px-4 py-5 2xl:block" aria-label="Lead context">
-                    <div className="mb-3 text-[13px] font-semibold text-ink">Lead context</div>
-                    <KeyValues items={leadContext} className="!grid-cols-1 !gap-1" />
-                    <button type="button" className="btn mt-4 w-full justify-center" onClick={openLead}>Open record</button>
-                  </aside>
-                )}
+          <section aria-label="Conversation" className="flex min-h-0 min-w-0 flex-col">
+            {!msg ? (
+              <div className="flex flex-1 items-center justify-center p-8">
+                <EmptyState icon={MailIcon} title={inbox.state === "loading" ? "Reading Instantly…" : "Select a conversation"}>
+                  Pick a conversation to read the whole thread and answer it.
+                </EmptyState>
               </div>
+            ) : (
+              <React.Fragment>
+                <header className="flex shrink-0 items-start gap-3 border-b border-line px-5 py-4">
+                  <Avatar name={leadName} />
+                  <div className="min-w-0 flex-1">
+                    <h2 className="truncate text-[16px] font-semibold leading-snug text-ink">{leadName}</h2>
+                    <div className="truncate text-[13px] text-sub">
+                      {msg.lead}{msg.campaign ? ` · ${msg.campaign}` : ""}{msg.account ? ` · to ${msg.account}` : ""}
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      <CategoryMenu value={msg.category} auto={msg.auto_category} overridden={msg.category_set}
+                        onPick={(key) => setCategory(msg, key)} onReset={() => resetCategory(msg)} />
+                      <span className="inline-flex items-center gap-1 text-xs text-sub">
+                        {msg.category_set ? "Set by your team" : <React.Fragment><SparklesIcon size={12} className="text-accent" />Auto</React.Fragment>}
+                      </span>
+                      {msg.answered && <Badge tone="good">Answered</Badge>}
+                      {msg.archived && <Badge>Archived</Badge>}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button type="button" className="icon-btn" aria-label={msg.done ? "Mark not done" : "Mark done"} title={msg.done ? "Mark not done" : "Mark done (no reply needed)"} onClick={() => toggleDone(msg)}>
+                      <DoneIcon size={16} className={clsx(msg.done && "text-success")} />
+                    </button>
+                    <button type="button" className="icon-btn" aria-label={msg.archived ? "Unarchive" : "Archive"} title={msg.archived ? "Unarchive" : "Archive"} onClick={() => toggleArchive(msg)}>
+                      {msg.archived ? <UnarchiveIcon size={16} /> : <ArchiveIcon size={16} />}
+                    </button>
+                  </div>
+                </header>
 
-              {/* Reply composer */}
-              <div className="shrink-0 border-t border-line px-5 py-4">
-                <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                  <div className="flex items-center gap-1.5 text-[13px] font-semibold text-ink">
-                    <SparklesIcon size={14} className="text-accent" />
-                    {msg.replied ? "Your reply" : msg.noReply ? "Drafted nudge" : "Drafted reply"}
+                {actionError && <div role="alert" className="shrink-0 border-b border-line bg-danger/5 px-5 py-2 text-xs text-danger">{actionError}</div>}
+
+                <div className="scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-5">
+                  {thread.id === msg.id && thread.messages
+                    ? thread.messages.map((m) => <Message key={m.id || m.at} m={m} leadName={leadName} />)
+                    : thread.id === msg.id && thread.error
+                      ? (
+                        <React.Fragment>
+                          <Message m={{ direction: "in", at: msg.received_at, subject: msg.subject, text: msg.preview }} leadName={leadName} />
+                          <p className="text-xs text-sub">Couldn't load the rest of the conversation: {thread.error}</p>
+                        </React.Fragment>
+                      )
+                      : <div className="h-24 animate-pulse rounded-[12px] bg-muted motion-reduce:animate-none" aria-label="Loading conversation" />}
+                </div>
+
+                <div className="shrink-0 border-t border-line px-5 py-4">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                    <div className="text-[13px] font-semibold text-ink">Reply to {leadName}</div>
+                    <div className="text-xs text-sub">Sends from {msg.account || "the same account"}, after approval</div>
                   </div>
-                  <div className="text-xs text-sub">
-                    Owner: {ownerName(msg)} · Campaign: {campaignName(msg.campaignId) ?? "unknown"}
+                  <textarea key={msg.id} value={draft} onChange={(e) => setDrafts((d) => ({ ...d, [msg.id]: e.target.value }))}
+                    placeholder="Write your reply…" aria-label="Your reply" className="input min-h-[92px] w-full resize-y p-3 text-[13.5px] leading-relaxed" />
+                  {linkCheck?.blocked && (
+                    <p className="mt-2 text-xs text-danger" role="alert">
+                      Can't send: {linkCheck.reason} <Link to="/outreach/event-map" className="font-medium underline">Open Event Map</Link>
+                    </p>
+                  )}
+                  {sent && (
+                    <p role="status" className={clsx("mt-2 text-xs", sent.status === "done" ? "text-success" : sent.status === "failed" ? "text-danger" : "text-ink")}>
+                      {sent.status === "done" ? "Sent." : sent.status === "failed" ? `Not sent: ${sent.result}` : sent.note}
+                      {sent.status === "pending" && <React.Fragment> <Link to="/dashboard/approvals" className="font-medium underline">Open Approval Center</Link></React.Fragment>}
+                    </p>
+                  )}
+                  <div className="mt-3 flex flex-wrap justify-end gap-2">
+                    <button type="button" className="btn-primary" disabled={!draft.trim() || linkCheck?.blocked || sending === msg.id} onClick={() => send(msg)}>
+                      <SendIcon size={14} />{sending === msg.id ? "Sending…" : "Send reply"}
+                    </button>
                   </div>
                 </div>
-                <textarea
-                  key={msg.id}
-                  value={msg.replied ? msg.sentText ?? "" : drafts[msg.id] ?? msg.draft}
-                  onChange={(e) => setDrafts((d) => ({ ...d, [msg.id]: e.target.value }))}
-                  readOnly={msg.replied}
-                  aria-label={msg.noReply ? "Drafted nudge" : "Drafted reply"}
-                  className={clsx("input min-h-[92px] w-full resize-y p-3 text-[13.5px] leading-relaxed", msg.replied && "text-sub")}
-                />
-                {linkCheck?.blocked && (
-                  <p className="mt-2 text-xs text-danger" role="alert">
-                    Can't approve: {linkCheck.reason}{" "}
-                    <Link to="/outreach/event-map" className="font-medium underline">Open Event Map</Link>
-                  </p>
-                )}
-                <div className="mt-3 flex flex-wrap justify-end gap-2">
-                  <button type="button" className="btn">Snooze</button>
-                  <button type="button" className="btn">Assign</button>
-                  <button type="button" className="btn-primary" disabled={msg.replied || linkCheck?.blocked} onClick={() => send(msg)}>
-                    {msg.replied ? <CheckIcon size={14} /> : <SendIcon size={14} />}
-                    {msg.replied ? "Sent" : "Approve & send"}
-                  </button>
-                </div>
-              </div>
-            </React.Fragment>
-          )}
-        </section>
+              </React.Fragment>
+            )}
+          </section>
         </div>
       </div>
     </React.Fragment>

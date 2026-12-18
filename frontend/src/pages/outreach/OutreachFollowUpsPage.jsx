@@ -1,9 +1,10 @@
 import React from "react";
 import { useSearchParams } from "react-router-dom";
 import clsx from "clsx";
-import { AlarmClock as AlarmClockIcon, CircleCheck as CircleCheckIcon, Columns3 as Columns3Icon, Copy as CopyIcon, Inbox as InboxIcon, List as ListIcon, LoaderCircle as LoaderCircleIcon, Mail as MailIcon, MessageSquare as MessageSquareIcon, Pencil as PencilIcon, TriangleAlert as TriangleAlertIcon } from "lucide-react";
+import { AlarmClock as AlarmClockIcon, CircleCheck as CircleCheckIcon, Columns3 as Columns3Icon, Copy as CopyIcon, Inbox as InboxIcon, List as ListIcon, LoaderCircle as LoaderCircleIcon, Mail as MailIcon, MessageSquare as MessageSquareIcon, Pencil as PencilIcon, RefreshCw as RefreshIcon, TriangleAlert as TriangleAlertIcon } from "lucide-react";
 import { Badge, Drawer, EmptyState, Field, FilterBar, KeyValues, PageHeader, Segmented, Select, StatStrip } from "../../components/ui.jsx";
 import { Hj, Iv, Pg, Vj, pt, qc } from "../../lib/core.js";
+import { syncFollowUps } from "../../lib/outreachLive.js";
 import { FollowUpsBoard, GROUPS, GroupBadge, ORDER, channelOf, fmt, setFollowUpStatus, sortByUrgency, statusColumns, statusLabel } from "./FollowUpsBoard.jsx";
 
 const VIEW_KEY = "fnf.followups.view";
@@ -172,6 +173,27 @@ function OutreachFollowUpsPage() {
   const [group, setGroup] = React.useState("All open");
   const [campaign, setCampaign] = React.useState("All");
   const [openId, setOpenId] = React.useState(null);
+  const [sync, setSync] = React.useState({ busy: false, note: null, error: false });
+
+  // Pull conversations that wait on the team from Instantly into this list (shared with the team).
+  // Only when the list is the team's shared database: the browser-only fallback can't receive them.
+  const runSync = React.useCallback(async () => {
+    setSync({ busy: true, note: null, error: false });
+    try {
+      const r = await syncFollowUps();
+      const changed = r.created + r.updated + r.closed;
+      setSync({
+        busy: false,
+        error: false,
+        note: changed ? `Synced from Instantly: ${r.created} new, ${r.updated} updated, ${r.closed} closed.` : "Up to date with Instantly.",
+      });
+    } catch (e) {
+      setSync({ busy: false, error: true, note: `Couldn't sync from Instantly: ${e.message}` });
+    }
+  }, []);
+  React.useEffect(() => {
+    if (mode === "db") runSync();
+  }, [mode, runSync]);
 
   const setView = (v) => {
     setViewState(v);
@@ -252,6 +274,12 @@ function OutreachFollowUpsPage() {
         active={group !== "All open" || campaign !== "All"}
         right={
           <>
+            {mode === "db" && (
+              <button type="button" className="btn" onClick={runSync} disabled={sync.busy} title={sync.note ?? "Read new replies from Instantly"}>
+                <RefreshIcon size={14} className={clsx(sync.busy && "animate-spin motion-reduce:animate-none")} aria-hidden="true" />
+                {sync.busy ? "Syncing…" : "Sync from Instantly"}
+              </button>
+            )}
             <span className="inline-flex h-9 items-center text-sm text-sub num">{shown.length} shown</span>
             <Segmented
               label="View"
@@ -274,6 +302,9 @@ function OutreachFollowUpsPage() {
           </select>
         </Field>
       </FilterBar>
+      {sync.note && (
+        <p role="status" className={clsx("-mt-2 mb-3 text-xs", sync.error ? "text-danger" : "text-sub")}>{sync.note}</p>
+      )}
 
       {loading ? (
         <div className="card flex justify-center gap-2 py-10 text-sm text-sub"><LoaderCircleIcon size={16} className="animate-spin" />Loading follow-ups…</div>

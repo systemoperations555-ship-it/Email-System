@@ -46,6 +46,9 @@ def _wf(
     return {"id": wid, "name": "Tell Slack", "status": status, "triggers": [trig], "steps": steps}
 
 
+SYNCED: list[bool] = []  # follow-up syncs the webhook asked for
+
+
 @pytest.fixture
 def posted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
@@ -54,7 +57,13 @@ def posted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[tuple[str, s
         out.append((channel, text))
         return {"channel": channel, "ts": "1"}
 
+    SYNCED.clear()
+
+    async def fake_sync() -> None:
+        SYNCED.append(True)
+
     monkeypatch.setattr(slack, "post_message", fake_post)
+    monkeypatch.setattr(ra.outreach, "sync_after_reply", fake_sync)  # never reads the real Instantly
     monkeypatch.setattr(ra, "ENV_FILE", tmp_path / ".env")  # never the real backend/.env
     return out
 
@@ -103,6 +112,7 @@ async def test_reply_runs_published_workflows_and_posts_to_slack(
     # Instantly retries: the same reply is handled once.
     again = c.post(HOOK, json=REPLY, headers={ra.HEADER: SECRET})
     assert again.json()["duplicate"] is True and len(posted) == 1
+    assert SYNCED == [True]  # Follow-ups updated once, not again for the duplicate
 
 
 async def test_auto_replies_are_saved_but_start_nothing(

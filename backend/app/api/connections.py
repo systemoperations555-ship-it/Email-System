@@ -25,8 +25,10 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from app.ai import providers
+from app.api import outreach
 from app.connectors import ConnectorError, instantly
 from app.settings import get_settings
+from app.shared_store import StoreError
 
 router = APIRouter(prefix="/api/connections", tags=["connections"])
 
@@ -247,11 +249,26 @@ def _replies(data: Any, names: dict[str, str]) -> list[Reply]:
 
 
 async def _latest_emails() -> tuple[Any, str | None]:
-    """Received emails, or the reason they could not be read (the numbers still show without them)."""
+    """The newest received emails, or why they could not be read (the numbers still show without them).
+
+    Read from the saved copy the Inbox keeps (app/api/outreach.py), which fetches only new emails, because
+    Instantly allows 20 email-list requests a minute."""
     try:
-        return await instantly.list_emails(received_only=True, limit=REPLIES_SHOWN), None
-    except ConnectorError as exc:
+        emails = await outreach.synced("received")
+    except (ConnectorError, StoreError) as exc:
         return [], str(exc)
+    return [
+        {
+            "id": e["id"],
+            "subject": e.get("subject"),
+            "content_preview": e.get("text") or e.get("preview"),
+            "campaign_id": e.get("campaign_id"),
+            "from_address_email": e.get("from_email") or e.get("lead"),
+            "timestamp_email": e.get("at"),
+            "is_unread": e.get("unread"),
+        }
+        for e in emails[:REPLIES_SHOWN]
+    ], None
 
 
 @router.get("/instantly/overview")
