@@ -20,7 +20,7 @@ export const INSTANTLY_CHANGE_EVENT = "instantly-live-change";
 const CHANGE_EVENT = INSTANTLY_CHANGE_EVENT;
 
 export const POLL_MS = 120000;
-const store = { state: "loading", error: null, campaigns: [], days: [], replies: [], repliesError: null, fetchedAt: null, start: null, end: null };
+const store = { state: "loading", error: null, campaigns: [], days: [], replies: [], repliesError: null, meetingsBooked: null, fetchedAt: null, start: null, end: null };
 let inflight = null;
 
 function publish(patch) {
@@ -119,6 +119,7 @@ export function loadInstantly(mode = "auto") {
         end: data.end ?? null,
         replies: (Array.isArray(data.replies) ? data.replies : []).filter((x) => x?.id).map(toReply),
         repliesError: typeof data.replies_error === "string" ? data.replies_error : null,
+        meetingsBooked: Number.isFinite(data.meetings_booked) ? data.meetings_booked : null,
       });
     }
     return store;
@@ -163,11 +164,23 @@ export function liveTotals(campaigns = store.campaigns) {
       autoReplies: t.autoReplies + c.autoReplies,
       bounces: t.bounces + c.bounces,
       interested: t.interested + c.positive,
+      leads: t.leads + c.leads,
+      unsubscribed: t.unsubscribed + c.unsubscribed,
       meetings: t.meetings,
     }),
-    { sent: 0, contacted: 0, replies: 0, autoReplies: 0, bounces: 0, interested: 0, meetings: 0 },
+    { sent: 0, contacted: 0, replies: 0, autoReplies: 0, bounces: 0, interested: 0, leads: 0, unsubscribed: 0, meetings: store.meetingsBooked },
   );
 }
+
+/*
+  The one place the dashboard's rates are worked out, so every page agrees with Instantly:
+  reply and positive (interested) rates are per person contacted, as Instantly shows them; bounce rate is per
+  email sent. Each returns a fraction, or null when there is nothing to divide by.
+*/
+const per = (n, d) => (d > 0 ? n / d : null);
+export const replyRate = (c) => per(c.replies, c.contacted || c.sent);
+export const positiveRate = (c) => per(c.positive ?? c.interested ?? 0, c.contacted || c.sent);
+export const bounceRate = (c) => per(c.bounces, c.sent);
 
 /** Re-render on new Instantly data and start loading it. Returns { ...snapshot, reload }. */
 export function useInstantly() {

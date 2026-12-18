@@ -177,7 +177,38 @@ def overview(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(instantly, "campaign_analytics", analytics)
     monkeypatch.setattr(instantly, "daily_analytics", daily)
     monkeypatch.setattr(instantly, "email_page", emails)
+
+    async def totals() -> Any:
+        return calls.get("totals", {"total_meeting_booked": 3, "total_opportunities": 7})
+
+    monkeypatch.setattr(instantly, "analytics_overview", totals)
     return calls
+
+
+def test_overview_carries_instantlys_meetings_booked(
+    monkeypatch: pytest.MonkeyPatch, overview: dict[str, Any]
+) -> None:
+    c = _client(monkeypatch, INSTANTLY_API_KEY=SECRET)
+    assert c.get("/api/connections/instantly/overview").json()["meetings_booked"] == 3
+
+
+def test_overview_shows_unknown_meetings_rather_than_zero(
+    monkeypatch: pytest.MonkeyPatch, overview: dict[str, Any]
+) -> None:
+    async def broken() -> Any:
+        raise ConnectorError("Instantly is busy")
+
+    monkeypatch.setattr(instantly, "analytics_overview", broken)
+    body = _client(monkeypatch, INSTANTLY_API_KEY=SECRET).get("/api/connections/instantly/overview").json()
+    assert body["meetings_booked"] is None and body["campaigns"]  # the rest still shows
+
+
+def test_overview_without_a_meetings_field_is_unknown(
+    monkeypatch: pytest.MonkeyPatch, overview: dict[str, Any]
+) -> None:
+    overview["totals"] = {"total_opportunities": 7}
+    body = _client(monkeypatch, INSTANTLY_API_KEY=SECRET).get("/api/connections/instantly/overview").json()
+    assert body["meetings_booked"] is None
 
 
 def test_overview_needs_instantly(monkeypatch: pytest.MonkeyPatch) -> None:

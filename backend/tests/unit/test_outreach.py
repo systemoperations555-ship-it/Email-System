@@ -251,6 +251,31 @@ def test_thread_is_read_once_then_saved(monkeypatch: pytest.MonkeyPatch, fake: d
     assert c.get("/api/outreach/inbox/thread/bad id").status_code == 422
 
 
+def test_opening_a_conversation_uses_the_inbox_list_in_memory(
+    monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]
+) -> None:
+    c = _client(monkeypatch)
+    c.get("/api/outreach/inbox")
+    msgs = c.get("/api/outreach/inbox/thread/t1").json()
+    reads: list[str] = []
+    real_get = o.SNAPSHOTS.get
+
+    async def counted(doc_id: str) -> Any:
+        reads.append(doc_id)
+        return await real_get(doc_id)
+
+    monkeypatch.setattr(o.SNAPSHOTS, "get", counted)
+    fake["calls"].clear()
+    assert c.get("/api/outreach/inbox/thread/t1").json() == msgs
+    assert reads == [] and fake["calls"] == []  # no saved-email read, no Instantly call
+    # A newer reply in the list means the saved conversation is out of date: it is fetched again.
+    fake["received"].append(email("r9", "t1", 0.01, "One more thing"))
+    c.get("/api/outreach/inbox?refresh=true")
+    fake["calls"].clear()
+    assert c.get("/api/outreach/inbox/thread/t1").json()[-1]["text"].startswith("One more thing")
+    assert len(fake["calls"]) == 1
+
+
 def test_thread_falls_back_to_saved_replies_when_instantly_is_busy(
     monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]
 ) -> None:

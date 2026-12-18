@@ -6,7 +6,7 @@ import { Activity as ActivityIcon, AlertTriangle as AlertTriangleIcon, CalendarC
 import { DateInput, EmptyState, Field, FilterBar, KeyValues, MetricCard, MetricGrid, Panel, ProgressBar, ProvBadge, Section, Segmented, SimpleTable } from "../../components/ui.jsx";
 import { _v } from "../../data/seed.js";
 import { Ds } from "../../lib/core.js";
-import { liveTotals, useInstantly } from "../../lib/instantlyLive.js";
+import { liveTotals, replyRate, useInstantly } from "../../lib/instantlyLive.js";
 import { CITIES, DATA_START, DEFAULT_RANGE, RANGE_PRESETS, SNAPSHOT, emailRegistrationsOf, eventsInRange, formatDay, formatRange, registrationsBySource, resolveRange, summarize, summarizeWithPrevious, timeSeries } from "./channelData.js";
 
 /* ---------------------------------------------------------------- */
@@ -183,7 +183,7 @@ function CampaignTable({ channel }) {
             <tr key={c.id}>
               <td className="py-2 pr-3 whitespace-nowrap">{c.name}</td>
               <td className="pr-3 num">{c.sent.toLocaleString()}</td>
-              <td className="pr-3 num">{(c.replies / c.sent * 100).toFixed(1)}%</td>
+              <td className="pr-3 num">{(replyRate(c) * 100).toFixed(1)}%</td>
               <td className={clsx("pr-3 num", c.bounces / c.sent > 0.02 && "text-danger")}>{(c.bounces / c.sent * 100).toFixed(1)}%</td>
               <td className="pr-3 num font-medium">{c.registrations}</td>
               <td><ProvBadge prov={c.prov} compact /></td>

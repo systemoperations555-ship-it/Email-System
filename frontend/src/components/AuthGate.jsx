@@ -7,6 +7,7 @@
 */
 import React from "react";
 import { Loader as LoaderIcon, LockKeyhole as LockIcon, LogOut as LogOutIcon } from "lucide-react";
+import { clearLiveCache } from "../lib/outreachLive.js";
 import { supabaseAuth } from "../lib/supabaseStore.js";
 
 const AuthContext = React.createContext({ user: null, signOut: null });
@@ -82,6 +83,7 @@ export function AuthGate({ children }) {
     };
     supabaseAuth.getSession().then(check);
     const sub = supabaseAuth.onChange((session) => {
+      if (!session) clearLiveCache(); // signed out: drop the saved Inbox copy from this browser
       setState((s) => (s.session?.user?.id === session?.user?.id ? { ...s, session } : { ...s, loading: true }));
       check(session);
     });

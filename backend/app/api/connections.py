@@ -102,6 +102,7 @@ class Overview(BaseModel):
     daily: list[DayStats]
     replies: list[Reply] = []
     replies_error: str | None = None
+    meetings_booked: int | None = None  # Instantly's own count; None when it couldn't be read
 
 
 class TestOut(BaseModel):
@@ -274,6 +275,17 @@ async def _latest_emails() -> tuple[Any, str | None]:
     ], None
 
 
+async def _meetings_booked() -> int | None:
+    """Leads marked "meeting booked" in Instantly. Optional: the rest of the overview shows without it."""
+    try:
+        data = await instantly.analytics_overview()
+    except ConnectorError:
+        return None
+    if not isinstance(data, dict) or "total_meeting_booked" not in data:
+        return None
+    return _n(data.get("total_meeting_booked"))
+
+
 @router.get("/instantly/overview")
 async def instantly_overview(days: int = Query(360, ge=1, le=730), refresh: bool = False) -> Overview:
     """All-time numbers per campaign, a per-day series for the last N days and the newest replies.
@@ -289,11 +301,12 @@ async def instantly_overview(days: int = Query(360, ge=1, le=730), refresh: bool
     end = datetime.now(UTC).date()
     start = end - timedelta(days=days - 1)
     try:
-        listed, analytics, daily, (emails, emails_error) = await asyncio.gather(
+        listed, analytics, daily, (emails, emails_error), meetings = await asyncio.gather(
             _all_campaigns(),
             instantly.campaign_analytics(),
             instantly.daily_analytics(start_date=start.isoformat(), end_date=end.isoformat()),
             _latest_emails(),
+            _meetings_booked(),
         )
     except ConnectorError as exc:
         raise HTTPException(502, str(exc)) from exc
@@ -306,6 +319,7 @@ async def instantly_overview(days: int = Query(360, ge=1, le=730), refresh: bool
         daily=_day_stats(daily, start.isoformat(), end.isoformat()),
         replies=_replies(emails, {c.id: c.name for c in campaigns}),
         replies_error=emails_error,
+        meetings_booked=meetings,
     )
     if len(_overview_cache) > 20:
         _overview_cache.clear()

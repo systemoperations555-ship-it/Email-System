@@ -162,8 +162,8 @@ DEFINITIONS: tuple[AgentDefinition, ...] = (
         key="inbox_manager",
         name="Inbox Manager",
         kind="specialist",
-        status="planned",
-        milestone="M6",
+        status="live",
+        milestone="live",
         role="Front desk for every reply. Classifies, keeps Instantly tidy, decides where the reply goes.",
         tasks=(
             "Classify intent and sentiment",
@@ -214,13 +214,17 @@ DEFINITIONS: tuple[AgentDefinition, ...] = (
         ),
         folder="inbox_manager",
         tool_server="tools/inbox_tools.py",
+        notes=(
+            "Live (app/api/inbox_agents.py): reads each new reply and sorts it in the Inbox. For now the app "
+            "gathers the context and the agent answers in JSON; it changes nothing in Instantly yet.",
+        ),
     ),
     AgentDefinition(
         key="reply_agent",
         name="Reply Agent",
         kind="specialist",
-        status="planned",
-        milestone="M6",
+        status="live",
+        milestone="live",
         role="Writes and sends the answer to a lead, with the correct Luma invite.",
         tasks=(
             "Answer questions using approved facts only",
@@ -264,6 +268,10 @@ DEFINITIONS: tuple[AgentDefinition, ...] = (
         output=("intent", "action", "summary"),
         folder="reply_agent",
         tool_server="tools/reply_tools.py",
+        notes=(
+            "Live (app/api/inbox_agents.py): drafts the answer to replies the Inbox Manager routes to it. The "
+            "draft waits in the Inbox reply box; a person sends it, and it is queued in the Approval Center.",
+        ),
     ),
     AgentDefinition(
         key="followup_agent",

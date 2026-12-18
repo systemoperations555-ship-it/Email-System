@@ -4,6 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle as AlertIcon,
   Archive as ArchiveIcon,
+  Bot as BotIcon,
   ArchiveRestore as UnarchiveIcon,
   Check as CheckIcon,
   CheckCircle2 as DoneIcon,
@@ -23,10 +24,16 @@ import { ago } from "../../lib/brain.js";
 import {
   CATEGORIES,
   CATEGORY,
+  HANDOFF,
+  agentSettings,
+  cachedThread,
   loadThread,
   markThreadRead,
   needsReply,
+  runAgents,
+  runNewAgents,
   sendReply,
+  setAgentAutoRun,
   setThreadState,
   useInbox,
 } from "../../lib/outreachLive.js";
@@ -148,6 +155,55 @@ function Message({ m, leadName }) {
   );
 }
 
+const INTENT = {
+  interested_send_link: "Wants to come", question_about_event: "Question about the event", cant_make_date: "Can't make the date",
+  different_city: "Wants another city", already_registered: "Already registered", not_raising_not_fit: "Not raising / not a fit",
+  referral: "Points to someone else", investor_or_sponsor: "Investor, sponsor or press", pricing_or_commercial: "Pricing or commercial",
+  unsubscribe: "Unsubscribe", hostile: "Hostile", out_of_office: "Out of office", other: "Other",
+};
+
+/** What the Inbox Manager read in this reply and what the Reply Agent did with it. */
+function AgentNote({ t, busy, error, onRun }) {
+  const tr = t.triage;
+  const d = t.draft;
+  const route = !tr ? null
+    : tr.route === "reply_agent" ? (t.answered || t.done ? "Already answered, so no draft."
+      : d?.action === "draft" ? "The Reply Agent drafted an answer below. Read it, edit it, then send."
+      : d?.action === "escalate" ? `The Reply Agent left this one for a person${d.reason ? `: ${d.reason}` : "."}`
+      : d?.action === "no_action" ? `The Reply Agent says no answer is needed${d.reason ? `: ${d.reason}` : "."}`
+      : "Goes to the Reply Agent.")
+    : tr.route === "human" ? `Needs ${HANDOFF[tr.handoff_to] ?? "a person"}.`
+    : "No answer needed.";
+  return (
+    <div className="mb-3 rounded-[10px] border border-line bg-muted/40 px-3 py-2 text-[12.5px] text-ink">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
+          <BotIcon size={14} className="shrink-0 text-accent" /><span className="font-semibold">Agents</span>
+          {!tr && <span className="truncate text-sub">· not read yet{" "}</span>}
+        </span>
+        <button type="button" className="btn !h-7 !px-2 text-xs" onClick={onRun} disabled={busy}
+          title={tr ? "Read this reply again and write a new draft (uses the AI model)" : "Sort this reply and draft an answer (uses the AI model)"}>
+          <SparklesIcon size={12} className={clsx(busy && "animate-pulse motion-reduce:animate-none")} />
+          {busy ? "Reading…" : tr ? "Run again" : "Ask the agents"}
+        </button>
+      </div>
+      {tr ? (
+        <div className="mt-1.5 space-y-1">
+          <div>
+            <span className="font-medium">{INTENT[tr.intent] ?? tr.intent}</span>
+            <span className="text-sub"> · {tr.sentiment} · {Math.round((tr.confidence ?? 0) * 100)}% sure</span>
+            {tr.summary && <span className="text-sub"> · {tr.summary}</span>}
+          </div>
+          {tr.questions_asked?.length > 0 && <div className="text-sub">Asked: {tr.questions_asked.join(" · ")}</div>}
+          {tr.ooo_until && <div className="text-sub">Back on {tr.ooo_until}</div>}
+          <div>{route}</div>
+        </div>
+      ) : null}
+      {error && <p role="alert" className="mt-1.5 text-danger">{error}</p>}
+    </div>
+  );
+}
+
 function OutreachInboxPage() {
   const inbox = useInbox();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -164,6 +220,11 @@ function OutreachInboxPage() {
   const [actionError, setActionError] = React.useState(null);
   const { map: eventMap } = useEventMap();
   const rowRefs = React.useRef({});
+  const [agentBusy, setAgentBusy] = React.useState(null); // a thread id, or "new"
+  const [agentError, setAgentError] = React.useState({});
+  const [batchNote, setBatchNote] = React.useState(null);
+  const [auto, setAuto] = React.useState(null); // { auto_run, model_ready }
+  React.useEffect(() => { agentSettings().then(setAuto).catch(() => {}); }, []);
 
   const all = React.useMemo(
     () => (inbox.data?.threads ?? []).map((t) => ({ ...t, ...(local[t.id] ?? {}) })),
@@ -186,7 +247,7 @@ function OutreachInboxPage() {
   React.useEffect(() => {
     if (!msg?.id) return undefined;
     let alive = true;
-    setThread({ id: msg.id, messages: null, error: null });
+    setThread({ id: msg.id, messages: cachedThread(msg.id), error: null }); // the copy from earlier, if any
     loadThread(msg.id)
       .then((messages) => alive && setThread({ id: msg.id, messages, error: null }))
       .catch((e) => alive && setThread({ id: msg.id, messages: null, error: e.message }));
@@ -228,12 +289,14 @@ function OutreachInboxPage() {
   const toggleArchive = (t) => change(t, { archived: !t.archived }, { archived: !t.archived });
   const toggleDone = (t) => change(t, { done: !t.done }, { done: !t.done });
 
-  const draft = msg ? drafts[msg.id] ?? "" : "";
+  // The Reply Agent's draft fills the box until someone types; clearing it keeps it cleared.
+  const agentDraft = (t) => (t.draft?.action === "draft" && !t.answered ? t.draft.body : "");
+  const draft = msg ? drafts[msg.id] ?? agentDraft(msg) : "";
   const linkCheck = msg && draft.trim() ? applyEventLink(draft, msg.campaign_id, eventMap) : null;
   const sent = msg ? result[msg.id] : null;
 
   const send = async (t) => {
-    const check = applyEventLink(drafts[t.id] ?? "", t.campaign_id, eventMap);
+    const check = applyEventLink(drafts[t.id] ?? agentDraft(t), t.campaign_id, eventMap);
     if (check.blocked || !check.text.trim()) return;
     setSending(t.id);
     setActionError(null);
@@ -249,6 +312,45 @@ function OutreachInboxPage() {
       setActionError(e.message);
     } finally {
       setSending(null);
+    }
+  };
+
+  const askAgents = async (t) => {
+    setAgentBusy(t.id);
+    setAgentError((x) => ({ ...x, [t.id]: null }));
+    try {
+      const r = await runAgents(t.id, !!t.triage);
+      setLocal((l) => ({ ...l, [t.id]: { ...l[t.id], triage: r.triage, draft: r.draft } }));
+      setDrafts((d) => { const next = { ...d }; delete next[t.id]; return next; }); // show the new draft
+      inbox.reload();
+    } catch (e) {
+      setAgentError((x) => ({ ...x, [t.id]: e.message }));
+    } finally {
+      setAgentBusy(null);
+    }
+  };
+  const sortNew = async () => {
+    setAgentBusy("new");
+    setBatchNote(null);
+    try {
+      const r = await runNewAgents(5, 3);
+      const parts = [`Sorted ${r.ran} new ${r.ran === 1 ? "reply" : "replies"}`, `${r.drafted} ${r.drafted === 1 ? "draft" : "drafts"} written`];
+      if (r.left) parts.push(`${r.left} more waiting, press again`);
+      if (r.failed) parts.push(`${r.failed} failed: ${r.errors[0]}`);
+      setBatchNote(r.ran || r.failed ? `${parts.join(" · ")}.` : "Every reply from the last 3 days is already sorted.");
+      setLocal({});
+      inbox.reload();
+    } catch (e) {
+      setBatchNote(`Couldn't sort: ${e.message}`);
+    } finally {
+      setAgentBusy(null);
+    }
+  };
+  const toggleAuto = async () => {
+    try {
+      setAuto(await setAgentAutoRun(!auto.auto_run));
+    } catch (e) {
+      setBatchNote(`Couldn't change automatic sorting: ${e.message}`);
     }
   };
 
@@ -269,6 +371,17 @@ function OutreachInboxPage() {
               {inbox.data.received} replies read · updated {ago(new Date(inbox.data.fetched_at * 1000).toISOString())}
             </span>
           )}
+          {auto && (
+            <button type="button" className="btn" onClick={toggleAuto} aria-pressed={auto.auto_run}
+              title={auto.model_ready ? "When on, the Inbox Manager reads each new reply as it arrives and the Reply Agent drafts an answer. Nothing is sent without a person." : "Add an AI model key on the Integrations page first."}>
+              <BotIcon size={14} className={clsx(auto.auto_run && auto.model_ready ? "text-success" : "text-sub")} />
+              Auto-sort {auto.auto_run ? (auto.model_ready ? "on" : "on (no AI key)") : "off"}
+            </button>
+          )}
+          <button type="button" className="btn" onClick={sortNew} disabled={agentBusy === "new"} title="Have the agents read the newest replies they haven't read yet (up to 5, from the last 3 days)">
+            <SparklesIcon size={14} className={clsx(agentBusy === "new" && "animate-pulse motion-reduce:animate-none")} />
+            {agentBusy === "new" ? "Sorting…" : "Sort new replies"}
+          </button>
           <button type="button" className="btn" onClick={() => inbox.reload(true)} disabled={inbox.busy} title="Read Instantly again now">
             <RefreshIcon size={14} className={clsx(inbox.busy && "animate-spin motion-reduce:animate-none")} />
             {inbox.busy ? "Refreshing…" : "Refresh"}
@@ -286,6 +399,14 @@ function OutreachInboxPage() {
           { label: "Out of office", value: byCat("out_of_office") },
         ]}
       />
+
+      {batchNote && (
+        <div role="status" className="mb-3 flex items-start gap-2 rounded-[10px] border border-line bg-muted/40 px-3 py-2 text-[13px] text-ink">
+          <BotIcon size={15} className="mt-0.5 shrink-0 text-accent" />
+          <span className="flex-1">{batchNote}</span>
+          <button type="button" className="text-xs text-sub underline" onClick={() => setBatchNote(null)}>Dismiss</button>
+        </div>
+      )}
 
       {inbox.error && (
         <div role="alert" className="mb-3 flex items-start gap-2 rounded-[10px] border border-warning/30 bg-warning/5 px-3 py-2 text-[13px] text-ink">
@@ -362,6 +483,7 @@ function OutreachInboxPage() {
                                 {t.answered && <Badge tone="good"><RepliedIcon size={11} />Answered</Badge>}
                                 {t.done && !t.answered && <Badge>Done</Badge>}
                                 {t.unread && <Badge tone="brand">Unread</Badge>}
+                                {t.draft?.action === "draft" && !t.answered && <Badge tone="brand"><BotIcon size={11} />Draft ready</Badge>}
                                 {t.replies > 1 && <span className="text-[11px] text-sub">{t.replies} replies</span>}
                               </div>
                             </div>
@@ -398,7 +520,7 @@ function OutreachInboxPage() {
                       <CategoryMenu value={msg.category} auto={msg.auto_category} overridden={msg.category_set}
                         onPick={(key) => setCategory(msg, key)} onReset={() => resetCategory(msg)} />
                       <span className="inline-flex items-center gap-1 text-xs text-sub">
-                        {msg.category_set ? "Set by your team" : <React.Fragment><SparklesIcon size={12} className="text-accent" />Auto</React.Fragment>}
+                        {msg.category_set ? "Set by your team" : <React.Fragment><SparklesIcon size={12} className="text-accent" />{msg.triage ? "Sorted by the Inbox Manager" : "Auto"}</React.Fragment>}
                       </span>
                       {msg.answered && <Badge tone="good">Answered</Badge>}
                       {msg.archived && <Badge>Archived</Badge>}
@@ -429,7 +551,8 @@ function OutreachInboxPage() {
                       : <div className="h-24 animate-pulse rounded-[12px] bg-muted motion-reduce:animate-none" aria-label="Loading conversation" />}
                 </div>
 
-                <div className="shrink-0 border-t border-line px-5 py-4">
+                <div className="scroll-thin shrink-0 overflow-y-auto border-t border-line px-5 py-4 lg:max-h-[55%]">
+                  <AgentNote t={msg} busy={agentBusy === msg.id} error={agentError[msg.id]} onRun={() => askAgents(msg)} />
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                     <div className="text-[13px] font-semibold text-ink">Reply to {leadName}</div>
                     <div className="text-xs text-sub">Sends from {msg.account || "the same account"}, after approval</div>

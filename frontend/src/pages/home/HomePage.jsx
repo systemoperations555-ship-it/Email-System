@@ -10,7 +10,7 @@ import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAx
 import { AlertStrip, Badge, DataTable, EmptyState, MetricCard, MetricGrid, PageHeader, Panel, ProgressBar, Section, Segmented, Select } from "../../components/ui.jsx";
 import { He, _v, wa } from "../../data/seed.js";
 import { Ds, Jx, ML, Pg, Tn, Xi, b0, fn, js, yr } from "../../lib/core.js";
-import { liveTotals, useInstantly } from "../../lib/instantlyLive.js";
+import { bounceRate as bounceRateOf, liveTotals, positiveRate, replyRate, useInstantly } from "../../lib/instantlyLive.js";
 import { AnalysisToolbar, EmailAnalysis, EventAnalysis, useParamUpdater } from "../analytics/ChannelViews.jsx";
 import { CONVERSATIONS } from "../outreach/OutreachInboxPage.jsx";
 
@@ -38,6 +38,8 @@ const VIEWS = [
 
 const pct = (n, d, digits = 1) => (d ? `${(n / d * 100).toFixed(digits)}%` : "—");
 const fmt = (n) => (n ?? 0).toLocaleString();
+/** A fraction from instantlyLive's rate helpers as "2.8%", or "—" when there is nothing to divide by. */
+const asPct = (f, digits = 1) => (f == null ? "—" : `${(f * 100).toFixed(digits)}%`);
 const shortName = (name) => (name.length > 22 ? `${name.slice(0, 21)}…` : name);
 /** "5 min ago", "3 h ago", "2 d ago" for an ISO time; the date for older ones. */
 function ago(iso) {
@@ -56,18 +58,20 @@ function totals(rows) {
   return rows.reduce((t, c) => ({
     leads: t.leads + (c.leads ?? 0),
     sent: t.sent + (c.sent ?? 0),
+    contacted: t.contacted + (c.contacted || c.sent || 0),
     replies: t.replies + (c.replies ?? 0),
     positive: t.positive + (c.positive ?? 0),
     bounces: t.bounces + (c.bounces ?? 0),
     registrations: t.registrations + (c.registrations ?? 0),
     active: t.active + (c.status === "Active" ? 1 : 0),
     count: t.count + 1,
-  }), { leads: 0, sent: 0, replies: 0, positive: 0, bounces: 0, registrations: 0, active: 0, count: 0 });
+  }), { leads: 0, sent: 0, contacted: 0, replies: 0, positive: 0, bounces: 0, registrations: 0, active: 0, count: 0 });
 }
 
-/** Leads → sent → replies → positive → registrations, as proportional bars. */
+/** Leads → people contacted → replies → positive → registrations, as proportional bars. Each step counts
+    people, so the reply step matches the Reply rate card (replies per person contacted, as Instantly shows). */
 function FunnelPanel({ title, sub, t }) {
-  const steps = [["Leads", t.leads], ["Sent", t.sent], ["Replies", t.replies], ["Positive replies", t.positive], ["Registrations", t.registrations]];
+  const steps = [["Leads", t.leads], ["People contacted", t.contacted], ["Replies", t.replies], ["Positive replies", t.positive], ["Registrations", t.registrations]];
   const max = Math.max(1, ...steps.map((s) => s[1]));
   return (
     <Panel title={title} sub={sub}>
@@ -94,7 +98,10 @@ function HomePage() {
   // Seed (manual) campaigns plus the connected Instantly account's live campaigns, with all-time totals.
   const EMAIL_CAMPAIGNS = [...SEED_EMAIL_CAMPAIGNS, ...live.campaigns];
   const T = live.campaigns.length ? liveTotals(live.campaigns) : He;
-  const bounceRate = T.sent ? T.bounces / T.sent : 0;
+  const bounceRate = bounceRateOf(T) ?? 0;
+  // Until the first answer arrives, show "…" rather than zeros that look like real numbers.
+  const loading = live.state === "loading" && !live.campaigns.length;
+  const show = (value) => (loading ? "…" : value);
   const updated = live.fetchedAt ? new Date(live.fetchedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : null;
   const chart = Ds();
   const navigate = useNavigate();
@@ -129,7 +136,7 @@ function HomePage() {
   const tableRows = EMAIL_CAMPAIGNS.filter((c) => (source === "All" || sourceOf(c) === source) && (status === "All" || c.status === status));
   const draftRows = [...drafts.docs].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
   const byCampaign = instantly.filter((c) => c.sent > 0).map((c) => ({
-    name: shortName(c.name), full: c.name, replyRate: +(c.replies / c.sent * 100).toFixed(1), bounceRate: +(c.bounces / c.sent * 100).toFixed(1),
+    name: shortName(c.name), full: c.name, replyRate: +(replyRate(c) * 100).toFixed(1), bounceRate: +(bounceRateOf(c) * 100).toFixed(1),
   }));
 
   const cols = [
@@ -138,8 +145,9 @@ function HomePage() {
     { key: "status", label: "Status", sort: (c) => c.status, render: (c) => <Badge tone={yr(c.status)}>{c.status}</Badge> },
     { key: "leads", label: "Leads", align: "right", sort: (c) => c.leads ?? 0, render: (c) => (c.leads ? fmt(c.leads) : "—") },
     { key: "sent", label: "Sent", align: "right", sort: (c) => c.sent ?? 0, render: (c) => (c.sent ? fmt(c.sent) : "—") },
-    { key: "reply", label: "Reply rate", align: "right", sort: (c) => (c.sent ? c.replies / c.sent : -1), render: (c) => (c.sent ? pct(c.replies, c.sent) : "—") },
+    { key: "reply", label: "Reply rate", align: "right", sort: (c) => replyRate(c) ?? -1, render: (c) => (c.sent ? asPct(replyRate(c)) : "—") },
     { key: "positive", label: "Positive", align: "right", sort: (c) => c.positive ?? 0, render: (c) => fmt(c.positive) },
+    { key: "positiveRate", label: "Positive rate", align: "right", sort: (c) => positiveRate(c) ?? -1, render: (c) => (c.sent ? asPct(positiveRate(c), 2) : "—") },
     { key: "bounce", label: "Bounce rate", align: "right", sort: (c) => (c.sent ? c.bounces / c.sent : -1), render: (c) => (c.sent ? <span className={c.bounces / c.sent > 0.02 ? "text-danger font-medium" : ""}>{pct(c.bounces, c.sent)}</span> : "—") },
     { key: "regs", label: "Registrations", align: "right", sort: (c) => c.registrations ?? 0, render: (c) => <span className="font-semibold">{fmt(c.registrations)}</span> },
   ];
@@ -212,14 +220,15 @@ function HomePage() {
           action={<Link to="/analytics" className="text-[13px] text-accent font-medium inline-flex items-center gap-1">Full analytics <ArrowRightIcon size={14} /></Link>}
         >
           <MetricGrid cols={5}>
-            <MetricCard icon={SendIcon} label="Emails sent" value={fmt(T.sent)} hint={`${fmt(T.contacted)} people contacted`} />
-            <MetricCard icon={ReplyIcon} label="Reply rate" value={pct(T.replies, T.contacted)} hint={`${T.replies} human · ${T.autoReplies} auto-replies excluded`} to="/outreach/inbox" />
-            <MetricCard icon={ThumbsUpIcon} label="Interested" value={fmt(T.interested)} hint={`${pct(T.interested, T.replies, 0)} of human replies`} to="/outreach/inbox" />
-            <MetricCard icon={MailWarningIcon} label="Bounce rate" value={pct(T.bounces, T.sent)} tone={bounceRate > 0.02 ? "bad" : undefined} hint={`${fmt(T.bounces)} bounced · keep under 2%`} to="/outreach/sequences?tab=deliverability" />
-            <MetricCard icon={CalendarCheckIcon} label="Meetings booked" value={fmt(T.meetings)} hint="From interested replies" />
-            <MetricCard icon={TicketCheckIcon} label="Registrations" value={fmt(tI.registrations + tM.registrations)} hint={`${fmt(tI.registrations)} Instantly · ${fmt(tM.registrations)} manual`} to="/analytics?view=events" />
-            <MetricCard icon={UsersIcon} label="Leads in campaigns" value={fmt(tI.leads)} hint={`${tI.count} Instantly campaigns`} />
-            <MetricCard icon={ZapIcon} label="Active campaigns" value={active.length} hint={`${EMAIL_CAMPAIGNS.filter((c) => c.status === "Scheduled").length} scheduled`} />
+            <MetricCard icon={SendIcon} label="Emails sent" value={show(fmt(T.sent))} hint={`${fmt(T.contacted)} people contacted`} />
+            <MetricCard icon={ReplyIcon} label="Reply rate" value={show(asPct(replyRate(T)))} hint={`${fmt(T.replies)} human · ${fmt(T.autoReplies)} auto left out`} to="/outreach/inbox" />
+            <MetricCard icon={ThumbsUpIcon} label="Positive reply rate" value={show(asPct(positiveRate(T), 2))} hint={`${fmt(T.interested)} interested ÷ ${fmt(T.contacted)} contacted`} to="/outreach/inbox" />
+            <MetricCard icon={ThumbsUpIcon} label="Interested" value={show(fmt(T.interested))} hint={`${pct(T.interested, T.replies, 0)} of human replies`} to="/outreach/inbox" />
+            <MetricCard icon={MailWarningIcon} label="Bounce rate" value={show(asPct(bounceRateOf(T)))} tone={bounceRate > 0.02 ? "bad" : undefined} hint={`${fmt(T.bounces)} bounced · keep under 2%`} to="/outreach/sequences?tab=deliverability" />
+            <MetricCard icon={CalendarCheckIcon} label="Meetings booked" value={show(T.meetings == null ? "—" : fmt(T.meetings))} hint={T.meetings == null ? "Instantly's count couldn't be read" : "As marked in Instantly"} />
+            <MetricCard icon={TicketCheckIcon} label="Registrations" value={show(fmt(tI.registrations + tM.registrations))} hint="Not linked to sign-ups yet" to="/analytics?view=events" />
+            <MetricCard icon={UsersIcon} label="Leads in campaigns" value={show(fmt(tI.leads))} hint={`${tI.count} Instantly campaigns`} />
+            <MetricCard icon={ZapIcon} label="Active campaigns" value={show(active.length)} hint={`${EMAIL_CAMPAIGNS.filter((c) => c.status === "Scheduled").length} scheduled`} />
             <MetricCard icon={ClockIcon} label="Follow-ups due" value={followUpsDue} tone={followUpsDue ? "warn" : undefined} hint="Overdue or due within 24 h" to="/outreach/follow-ups" />
           </MetricGrid>
         </Section>
@@ -232,7 +241,7 @@ function HomePage() {
                   <ResponsiveContainer>
                     <BarChart data={byCampaign} margin={{ left: -8, right: 8, top: 8 }}>
                       <CartesianGrid stroke={chart.grid} vertical={false} />
-                      <XAxis dataKey="name" {...chart.axis} interval={0} tick={{ ...chart.axis.tick, fontSize: 10 }} />
+                      <XAxis dataKey="name" {...chart.axis} interval={0} angle={-35} textAnchor="end" height={72} tick={{ ...chart.axis.tick, fontSize: 10 }} />
                       <YAxis {...chart.axis} unit="%" />
                       <Tooltip {...chart.tooltip} formatter={(v) => `${v}%`} labelFormatter={(_, p) => p?.[0]?.payload?.full ?? ""} />
                       <Legend wrapperStyle={{ fontSize: 12 }} />
@@ -249,7 +258,7 @@ function HomePage() {
 
         <Section title="Right now" sub="Campaigns running and the newest replies">
           <div className="grid gap-4 lg:grid-cols-2 items-start">
-            <Panel title="Active campaigns" sub="Sent against leads, with reply rate" flush>
+            <Panel title="Active campaigns" sub="People contacted out of the campaign's leads, with reply rate" flush>
               {active.length ? (
                 <ul className="divide-y divide-line">
                   {active.map((c) => (
@@ -257,10 +266,10 @@ function HomePage() {
                       <button type="button" onClick={() => openEntity({ kind: "campaign", id: c.id, label: c.name })} className="w-full text-left block px-5 py-3 transition-colors hover:bg-muted/60">
                         <div className="flex justify-between text-[14px] gap-3">
                           <span className="truncate font-medium text-ink" title={c.name}>{c.name}</span>
-                          <span className="num text-sub shrink-0">{pct(c.replies, c.sent)} replies</span>
+                          <span className="num text-sub shrink-0">{asPct(replyRate(c))} replies</span>
                         </div>
-                        <div className="mt-2"><ProgressBar value={c.sent ?? 0} max={c.leads || 1} /></div>
-                        <div className="text-[12px] text-sub mt-1 num">{fmt(c.sent)} of {fmt(c.leads)} sent · {c.positive ?? 0} positive{c.inboxes ? ` · ${c.inboxes} inboxes` : ""}</div>
+                        <div className="mt-2"><ProgressBar value={c.contacted || c.sent || 0} max={c.leads || 1} /></div>
+                        <div className="text-[12px] text-sub mt-1 num">{fmt(c.contacted || c.sent)} of {fmt(c.leads)} leads contacted · {fmt(c.sent)} emails · {c.positive ?? 0} positive{c.inboxes ? ` · ${c.inboxes} inboxes` : ""}</div>
                       </button>
                     </li>
                   ))}
@@ -321,7 +330,7 @@ function HomePage() {
           {manual.length ? <>
             <MetricGrid cols={5}>
               <MetricCard icon={SendIcon} label="Sent" value={fmt(tM.sent)} hint={`${fmt(tM.leads)} people on the lists`} />
-              <MetricCard icon={ReplyIcon} label="Replies" value={fmt(tM.replies)} hint={`${pct(tM.replies, tM.sent)} reply rate`} />
+              <MetricCard icon={ReplyIcon} label="Replies" value={fmt(tM.replies)} hint={`${asPct(replyRate(tM))} reply rate`} />
               <MetricCard icon={ThumbsUpIcon} label="Positive replies" value={fmt(tM.positive)} hint={`${pct(tM.positive, tM.replies, 0)} of replies`} />
               <MetricCard icon={MailWarningIcon} label="Bounce rate" value={pct(tM.bounces, tM.sent)} tone={tM.sent && tM.bounces / tM.sent > 0.02 ? "bad" : "good"} hint={`${fmt(tM.bounces)} bounces`} />
               <MetricCard icon={MailIcon} label="Active campaigns" value={tM.active} hint={`${tM.count} in total`} />

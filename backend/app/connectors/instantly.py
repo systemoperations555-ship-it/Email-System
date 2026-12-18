@@ -63,6 +63,11 @@ async def campaign_analytics(
     return await _request("GET", "/campaigns/analytics", params=params)
 
 
+async def analytics_overview() -> Any:
+    """Workspace totals, including what only Instantly tracks (meetings booked, leads marked interested)."""
+    return await _request("GET", "/campaigns/analytics/overview")
+
+
 async def daily_analytics(
     start_date: str | None = None, end_date: str | None = None, campaign_id: str | None = None
 ) -> Any:

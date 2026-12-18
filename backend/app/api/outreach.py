@@ -437,12 +437,22 @@ async def _with_state(data: dict[str, Any]) -> dict[str, Any]:
     for r in data["threads"]:
         s = state.get(r["id"]) or {}
         cat = s.get("category") if s.get("category") in CATEGORIES else None
+        # The Inbox Manager's reading of this reply (app/api/inbox_agents.py), if it read the newest one.
+        triage = s.get("triage") if (s.get("triage") or {}).get("email_id") == r["email_id"] else None
+        draft = s.get("draft") if (s.get("draft") or {}).get("email_id") == r["email_id"] else None
+        ai = (triage or {}).get("category")
+        # The agent has no "meeting" intent: keep the rules' meeting_requested over interested/question.
+        meeting = r["category"] == "meeting_requested" and ai in ("interested", "question")
+        if ai not in CATEGORIES or meeting:
+            ai = None
         rows.append(
             {
                 **r,
                 "auto_category": r["category"],
-                "category": cat or r["category"],
+                "category": cat or ai or r["category"],
                 "category_set": bool(cat),
+                "triage": triage,
+                "draft": draft,
                 "archived": bool(s.get("archived")),
                 "done": bool(s.get("done")) and str(s.get("done_at") or "") >= r["received_at"],
             }
@@ -504,18 +514,32 @@ async def _saved_messages(thread_id: str) -> list[dict[str, Any]]:
     return sorted(out, key=lambda m: m["at"])
 
 
+def _newest_from_inbox(thread_id: str) -> str | None:
+    """The conversation's newest email time from the Inbox list this server already holds, so opening a
+    conversation doesn't read every saved email again. None when the list isn't held or lacks it."""
+    hit = _cache.get(_key("threads"))
+    if not hit or time.monotonic() - hit[0] >= CACHE_S:
+        return None
+    row = next((t for t in hit[1]["threads"] if t["id"] == thread_id), None)
+    if row is None:
+        return None
+    return max(row["received_at"], row.get("our_reply_at") or "")
+
+
 @router.get("/inbox/thread/{thread_id}", response_model=list[ThreadMessage])
 async def thread(thread_id: str, refresh: bool = False) -> list[dict[str, Any]]:
     """The whole conversation. Saved, and fetched again only when a newer email arrived in it."""
     _check_thread(thread_id)
     if get_settings().INSTANTLY_API_KEY is None:
         raise HTTPException(409, "Instantly isn't connected. Add the API key on the Integrations page.")
-    newest = ""
-    for kind in ("received", "manual"):
-        snap = await SNAPSHOTS.get(kind) or {}
-        newest = max(
-            [newest, *(e["at"] for e in snap.get("emails") or [] if e.get("thread_id") == thread_id)]
-        )
+    newest = _newest_from_inbox(thread_id)
+    if newest is None:  # the Inbox list isn't in memory here: read the saved emails (slower)
+        newest = ""
+        for kind in ("received", "manual"):
+            snap = await SNAPSHOTS.get(kind) or {}
+            newest = max(
+                [newest, *(e["at"] for e in snap.get("emails") or [] if e.get("thread_id") == thread_id)]
+            )
     saved = await THREADS.get(thread_id)
     if saved and not refresh and saved.get("newest", "") >= newest and saved.get("messages"):
         return saved["messages"]
@@ -590,6 +614,11 @@ async def mark_read(thread_id: str) -> dict[str, bool]:
     return {"ok": True}
 
 
+# A blank the Reply Agent's draft leaves for a person ([YOUR NAME], [EVENT DATE]) or a raw {{placeholder}}.
+# Any all-caps [WORDS] blank, which is how inbox_agents.fill() writes every placeholder it can't fill.
+UNFILLED = re.compile(r"\[[A-Z][A-Z0-9]+(?: [A-Z0-9]+)*\]|\{\{\s*\w+\s*\}\}")
+
+
 class ReplyIn(BaseModel):
     email_id: str = Field(min_length=1, max_length=100, description="The lead's email being answered")
     body: str = Field(min_length=1, max_length=5000)
@@ -597,6 +626,9 @@ class ReplyIn(BaseModel):
 
 @router.post("/inbox/reply")
 async def reply(body: ReplyIn, user: Annotated[User, Depends(current_user)]) -> dict[str, Any]:
+    blank = UNFILLED.search(body.body)
+    if blank:
+        raise HTTPException(422, f"Fill in {blank.group(0)} before sending.")
     try:
         email = await instantly.get_email(body.email_id)
     except ConnectorError as exc:

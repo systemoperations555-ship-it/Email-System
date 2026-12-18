@@ -28,7 +28,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from app import private_store
-from app.api import outreach
+from app.api import inbox_agents, outreach
 from app.auth import require_admin, require_member
 from app.connectors import ConnectorError, instantly, slack
 from app.logging import get_logger
@@ -284,6 +284,8 @@ async def instantly_hook(request: Request) -> dict[str, Any]:
         log.warning("reply_alert_store_failed", error=str(exc))
         raise HTTPException(503, "Couldn't save the reply; Instantly will try again.") from exc
     await outreach.sync_after_reply()  # after Slack, so a slow sync never delays the alert
+    if not reply["auto"]:
+        await inbox_agents.after_new_reply(reply["from_email"])  # sort it and draft an answer
     log.info("reply_alert", auto=reply["auto"], workflows=len(runs))
     return {"ok": True, "auto": reply["auto"], "workflows": len(runs)}
 
