@@ -32,6 +32,16 @@ def use_cloud() -> bool:
 
 
 _pools: dict[int, Any] = {}
+_SESSION_POOLER = re.compile(r"(\.pooler\.supabase\.com):5432(?=/|$|\?)")
+
+
+def connect_url(url: str) -> str:
+    """The address to connect to. Supabase's pooler on port 5432 is session mode: every connection holds
+    one of a few slots, so a few serverless copies of the backend use them all up and the rest fail
+    ("InternalServerError", seen as 403/503s on the website). Port 6543 is its transaction mode, made for
+    serverless; statement_cache_size=0 below keeps asyncpg compatible with it. The setting itself is left
+    as it is (other secrets are derived from it)."""
+    return _SESSION_POOLER.sub(r"\1:6543", url.replace("+asyncpg", ""))
 
 
 async def _pool() -> Any:
@@ -40,7 +50,7 @@ async def _pool() -> Any:
     loop = asyncio.get_running_loop()
     pool = _pools.get(id(loop))
     if pool is None:
-        url = get_settings().DATABASE_URL.replace("+asyncpg", "")
+        url = connect_url(get_settings().DATABASE_URL)
         try:
             pool = await asyncpg.create_pool(url, min_size=0, max_size=4, statement_cache_size=0, timeout=15)
         except Exception as exc:

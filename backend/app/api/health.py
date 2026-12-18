@@ -7,7 +7,7 @@ import re
 from fastapi import APIRouter
 
 from app.settings import get_settings
-from app.shared_store import StoreError, _sql, use_cloud
+from app.shared_store import StoreError, _sql, connect_url, use_cloud
 
 router = APIRouter()
 
@@ -27,7 +27,9 @@ def _database_kind(url: str) -> str:
     """What kind of address DATABASE_URL is, without any of its parts."""
     if "pooler.supabase.com" in url:
         port = re.search(r":(\d+)/", url)
-        return f"supabase pooler (port {port.group(1) if port else '?'})"
+        used = re.search(r":(\d+)/", connect_url(url))
+        via = f", connects on {used.group(1)}" if used and port and used.group(1) != port.group(1) else ""
+        return f"supabase pooler (port {port.group(1) if port else '?'}{via})"
     if re.search(r"@db\.[a-z0-9]+\.supabase\.co", url):
         return "supabase direct (db.<project>.supabase.co, IPv6 only)"
     if url.startswith(("postgresql", "postgres")):
