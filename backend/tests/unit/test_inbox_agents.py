@@ -56,6 +56,12 @@ def model(monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]) -> dict[str, An
     monkeypatch.setattr(ia, "run_model", run_model)
     monkeypatch.setattr(instantly, "list_accounts", list_accounts)
     monkeypatch.setattr(providers, "configured", lambda _p: True)
+    seen["links"] = {}
+
+    async def invite_links(refresh: bool = False) -> dict[str, str]:
+        return seen["links"]
+
+    monkeypatch.setattr(o, "invite_links", invite_links)
     ia._sender_names.clear()
     return seen
 
@@ -269,3 +275,58 @@ def test_the_webhook_batch_runs_only_the_reply_that_arrived(model: dict[str, Any
     assert run(ia.run_new(days=10, lead="nobody@else.com", only_lead=True))["ran"] == 0
     run(ia.after_new_reply(None))  # no sender: nothing to sort
     assert len(model["calls"]) == 2
+
+
+# ---------------------------------------------------------------- invite links and "Write with AI"
+
+
+def test_the_invite_link_comes_from_the_campaigns_own_emails() -> None:
+    camp = {
+        "steps": [
+            {
+                "variants": [
+                    {"subject": "Invite", "body": "Join us: https://luma.com/sfvcrp012027?utm_source=is"},
+                    {"subject": "B", "body": "Same event https://lu.ma/sfvcrp012027", "disabled": False},
+                    {
+                        "subject": "Old",
+                        "body": "https://luma.com/oldevent",
+                        "disabled": True,
+                    },  # switched off: ignored
+                ]
+            }
+        ]
+    }
+    assert o.invite_link_of(camp) == "https://luma.com/sfvcrp012027"
+    two = {"steps": [{"variants": [{"body": "https://luma.com/a1"}, {"body": "https://luma.com/b2"}]}]}
+    assert o.invite_link_of(two) is None  # two different events: no guessing
+    assert o.invite_link_of({"steps": []}) is None
+
+
+def test_a_campaign_link_lets_the_draft_invite(model: dict[str, Any]) -> None:
+    model["links"] = {"c1": "https://luma.com/sfvcrp012027"}
+    assert run(ia.run_thread("t1"))["draft"]["has_link"] is True
+    assert "invite people to https://luma.com/sfvcrp012027" in model["calls"][1]["prompt"]
+
+
+def test_an_unconfirmed_event_map_link_still_wins_over_the_campaigns(model: dict[str, Any]) -> None:
+    model["links"] = {"c1": "https://luma.com/sfvcrp012027"}
+    run(ia.EVENT_MAP.put({"id": "c1", "link": "https://luma.com/other", "version": 2, "confirmedVersion": 1}))
+    assert run(ia.run_thread("t1"))["draft"]["has_link"] is False
+
+
+def test_write_with_ai_drafts_any_reply_with_one_call(model: dict[str, Any]) -> None:
+    out = run(ia.run_thread("t1", write=True))  # not sorted yet: only the Reply Agent runs
+    assert out["triage"] is None and out["draft"]["action"] == "draft"
+    assert [c["role"] for c in model["calls"]] == ["reply_agent"]
+    assert "Write with AI" in model["calls"][0]["system"] and "not sorted yet" in model["calls"][0]["prompt"]
+    # A reply sorted for a person still gets a draft when someone asks for one, and a fresh one each time.
+    model["answers"][ia.INBOX_MANAGER] = {**TRIAGE, "route": "human", "handoff_to": "investor"}
+    run(ia.run_thread("t1", force=True))
+    calls = len(model["calls"])
+    out = run(ia.run_thread("t1", write=True))
+    assert out["draft"]["action"] == "draft" and len(model["calls"]) == calls + 1
+
+
+def test_write_route(model: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    r = _client(monkeypatch).post("/api/outreach/agents/run/t1?write=true")
+    assert r.status_code == 200 and r.json()["draft"]["body"].startswith("Hey Dana")

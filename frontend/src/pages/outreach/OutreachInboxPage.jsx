@@ -18,7 +18,7 @@ import {
   Send as SendIcon,
   Sparkles as SparklesIcon,
 } from "lucide-react";
-import { Badge, EmptyState, PageHeader, StatStrip } from "../../components/ui.jsx";
+import { Badge, EmptyState, PageHeader } from "../../components/ui.jsx";
 import { applyEventLink, useEventMap } from "../../lib/eventMap.js";
 import { ago } from "../../lib/brain.js";
 import {
@@ -133,9 +133,12 @@ const LABEL = { in: null, out: "Campaign email", reply: "Your reply" };
 
 function Message({ m, leadName }) {
   const ours = m.direction !== "in";
+  // Our campaign emails are long and the same for every lead: fold them so the lead's words stand out.
+  const foldable = m.direction === "out" && (m.text || "").length > 280;
+  const [open, setOpen] = React.useState(false);
   const step = m.step ? Number(String(m.step).split("_")[1] ?? NaN) : NaN;
   return (
-    <article className={clsx("rounded-[12px] border p-4", ours ? "border-accent/15 bg-accent/5" : "border-line/70 bg-muted/50")}>
+    <article data-dir={m.direction} className={clsx("rounded-[12px] border p-4", ours ? "border-accent/15 bg-accent/5" : "border-line/70 bg-muted/50")}>
       <div className="flex items-baseline justify-between gap-3 text-[13px]">
         <span className="min-w-0 truncate font-semibold text-ink">
           {m.direction === "in" ? leadName : m.account || m.from_email || "You"}
@@ -148,9 +151,14 @@ function Message({ m, leadName }) {
         <span className="shrink-0 text-xs text-sub" title={when(m.at)}>{when(m.at)}</span>
       </div>
       {m.subject && <div className="mt-1 truncate text-xs text-sub">{m.subject}</div>}
-      <p className="mt-2.5 whitespace-pre-wrap break-words text-[14px] leading-relaxed text-ink">
+      <p className={clsx("mt-2.5 whitespace-pre-wrap break-words text-[14px] leading-relaxed", ours ? "text-ink/80" : "text-ink", foldable && !open && "line-clamp-3")}>
         {m.text || <span className="text-sub">(No text: the email may only contain an image or an attachment.)</span>}
       </p>
+      {foldable && (
+        <button type="button" className="mt-1.5 text-xs font-medium text-accent" onClick={() => setOpen((x) => !x)} aria-expanded={open}>
+          {open ? "Show less" : "Show the whole email"}
+        </button>
+      )}
     </article>
   );
 }
@@ -220,6 +228,7 @@ function OutreachInboxPage() {
   const [actionError, setActionError] = React.useState(null);
   const { map: eventMap } = useEventMap();
   const rowRefs = React.useRef({});
+  const readRef = React.useRef(null); // the conversation and reply box, which scroll together
   const [agentBusy, setAgentBusy] = React.useState(null); // a thread id, or "new"
   const [agentError, setAgentError] = React.useState({});
   const [batchNote, setBatchNote] = React.useState(null);
@@ -259,6 +268,16 @@ function OutreachInboxPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [msg?.id]);
 
+  // Open a conversation at the lead's newest message, not at the top of our first campaign email.
+  const shownCount = thread.id === msg?.id && thread.messages ? thread.messages.length : 0;
+  React.useLayoutEffect(() => {
+    const box = readRef.current;
+    if (!box || !shownCount) return;
+    const fromLead = box.querySelectorAll('article[data-dir="in"]');
+    const last = fromLead[fromLead.length - 1];
+    box.scrollTop = last ? Math.max(0, last.offsetTop - 12) : 0;
+  }, [thread.id, shownCount]);
+
   const select = (id, focus) => {
     setSelectedId(id);
     setActionError(null);
@@ -290,7 +309,8 @@ function OutreachInboxPage() {
   const toggleDone = (t) => change(t, { done: !t.done }, { done: !t.done });
 
   // The Reply Agent's draft fills the box until someone types; clearing it keeps it cleared.
-  const agentDraft = (t) => (t.draft?.action === "draft" && !t.answered ? t.draft.body : "");
+  const withLink = (body, t) => (body ? applyEventLink(body, t.campaign_id, eventMap).text : ""); // [EVENT LINK] -> the link
+  const agentDraft = (t) => (t.draft?.action === "draft" && !t.answered ? withLink(t.draft.body, t) : "");
   const draft = msg ? drafts[msg.id] ?? agentDraft(msg) : "";
   const linkCheck = msg && draft.trim() ? applyEventLink(draft, msg.campaign_id, eventMap) : null;
   const sent = msg ? result[msg.id] : null;
@@ -319,10 +339,25 @@ function OutreachInboxPage() {
     setAgentBusy(t.id);
     setAgentError((x) => ({ ...x, [t.id]: null }));
     try {
-      const r = await runAgents(t.id, !!t.triage);
+      const r = await runAgents(t.id, { force: !!t.triage });
       setLocal((l) => ({ ...l, [t.id]: { ...l[t.id], triage: r.triage, draft: r.draft } }));
       setDrafts((d) => { const next = { ...d }; delete next[t.id]; return next; }); // show the new draft
       inbox.reload();
+    } catch (e) {
+      setAgentError((x) => ({ ...x, [t.id]: e.message }));
+    } finally {
+      setAgentBusy(null);
+    }
+  };
+  /** "Write with AI": a draft for this conversation now, put straight into the reply box. */
+  const writeWithAI = async (t) => {
+    setAgentBusy(t.id);
+    setAgentError((x) => ({ ...x, [t.id]: null }));
+    try {
+      const r = await runAgents(t.id, { write: true });
+      setLocal((l) => ({ ...l, [t.id]: { ...l[t.id], triage: r.triage ?? t.triage, draft: r.draft } }));
+      if (r.draft?.action === "draft" && r.draft.body) setDrafts((d) => ({ ...d, [t.id]: withLink(r.draft.body, t) }));
+      else setAgentError((x) => ({ ...x, [t.id]: `The Reply Agent didn't write one${r.draft?.reason ? `: ${r.draft.reason}` : "."}` }));
     } catch (e) {
       setAgentError((x) => ({ ...x, [t.id]: e.message }));
     } finally {
@@ -354,9 +389,6 @@ function OutreachInboxPage() {
     }
   };
 
-  const total = all.filter((t) => !t.archived).length;
-  const needs = all.filter(needsReply).length;
-  const byCat = (k) => all.filter((t) => !t.archived && t.category === k).length;
   const leadName = msg ? msg.name || msg.lead : "";
 
   return (
@@ -389,16 +421,7 @@ function OutreachInboxPage() {
           </React.Fragment>
         }
       />
-      <StatStrip
-        items={[
-          { label: "Conversations", value: total },
-          { label: "Needs reply", value: needs, tone: needs ? "warn" : undefined },
-          { label: "Interested", value: byCat("interested"), tone: "good" },
-          { label: "Meeting requested", value: byCat("meeting_requested") },
-          { label: "Questions", value: byCat("question") },
-          { label: "Out of office", value: byCat("out_of_office") },
-        ]}
-      />
+      {/* The counts per category are on the tabs below, so the conversation gets the height. */}
 
       {batchNote && (
         <div role="status" className="mb-3 flex items-start gap-2 rounded-[10px] border border-line bg-muted/40 px-3 py-2 text-[13px] text-ink">
@@ -418,7 +441,7 @@ function OutreachInboxPage() {
         </div>
       )}
 
-      <div className="card flex flex-col overflow-hidden lg:h-[calc(100vh-196px)] lg:min-h-[560px]">
+      <div className="card flex flex-col overflow-hidden lg:h-[calc(100vh-150px)] lg:min-h-[520px]">
         <div role="tablist" aria-label="Inbox filters" className="inbox-tabs scroll-thin shrink-0 border-b border-line">
           {FILTERS.map((f) => {
             const active = filter === f.key;
@@ -538,7 +561,8 @@ function OutreachInboxPage() {
 
                 {actionError && <div role="alert" className="shrink-0 border-b border-line bg-danger/5 px-5 py-2 text-xs text-danger">{actionError}</div>}
 
-                <div className="scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-5">
+                <div ref={readRef} className="scroll-thin relative min-h-0 flex-1 overflow-y-auto">
+                <div className="space-y-3 px-5 py-5">
                   {thread.id === msg.id && thread.messages
                     ? thread.messages.map((m) => <Message key={m.id || m.at} m={m} leadName={leadName} />)
                     : thread.id === msg.id && thread.error
@@ -551,14 +575,15 @@ function OutreachInboxPage() {
                       : <div className="h-24 animate-pulse rounded-[12px] bg-muted motion-reduce:animate-none" aria-label="Loading conversation" />}
                 </div>
 
-                <div className="scroll-thin shrink-0 overflow-y-auto border-t border-line px-5 py-4 lg:max-h-[55%]">
+                <div className="border-t border-line px-5 pb-20 pt-4">{/* pb-20: room under Send for the floating Brain button */}
                   <AgentNote t={msg} busy={agentBusy === msg.id} error={agentError[msg.id]} onRun={() => askAgents(msg)} />
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                     <div className="text-[13px] font-semibold text-ink">Reply to {leadName}</div>
                     <div className="text-xs text-sub">Sends from {msg.account || "the same account"}, after approval</div>
                   </div>
                   <textarea key={msg.id} value={draft} onChange={(e) => setDrafts((d) => ({ ...d, [msg.id]: e.target.value }))}
-                    placeholder="Write your reply…" aria-label="Your reply" className="input min-h-[92px] w-full resize-y p-3 text-[13.5px] leading-relaxed" />
+                    rows={Math.min(16, Math.max(5, draft.split("\n").length + 1))}
+                    placeholder="Write your reply, or press Write with AI…" aria-label="Your reply" className="input w-full resize-y p-3 text-[13.5px] leading-relaxed" />
                   {linkCheck?.blocked && (
                     <p className="mt-2 text-xs text-danger" role="alert">
                       Can't send: {linkCheck.reason} <Link to="/outreach/event-map" className="font-medium underline">Open Event Map</Link>
@@ -570,11 +595,17 @@ function OutreachInboxPage() {
                       {sent.status === "pending" && <React.Fragment> <Link to="/dashboard/approvals" className="font-medium underline">Open Approval Center</Link></React.Fragment>}
                     </p>
                   )}
-                  <div className="mt-3 flex flex-wrap justify-end gap-2">
+                  <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+                    <button type="button" className="btn mr-auto" onClick={() => writeWithAI(msg)} disabled={agentBusy === msg.id}
+                      title="The Reply Agent writes an answer to this conversation now and puts it in the box (uses the AI model)">
+                      <SparklesIcon size={14} className={clsx(agentBusy === msg.id && "animate-pulse motion-reduce:animate-none")} />
+                      {agentBusy === msg.id ? "Writing…" : draft.trim() ? "Rewrite with AI" : "Write with AI"}
+                    </button>
                     <button type="button" className="btn-primary" disabled={!draft.trim() || linkCheck?.blocked || sending === msg.id} onClick={() => send(msg)}>
                       <SendIcon size={14} />{sending === msg.id ? "Sending…" : "Send reply"}
                     </button>
                   </div>
+                </div>
                 </div>
               </React.Fragment>
             )}

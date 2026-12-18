@@ -910,6 +910,44 @@ async def sequences(refresh: bool = False) -> dict[str, Any]:
     return await _cached("sequences", refresh, load)
 
 
+LUMA_LINK = re.compile(r"https?://(?:www\.)?(?:luma\.com|lu\.ma)/([A-Za-z0-9_-]{2,100})", re.IGNORECASE)
+LINKS_TTL_S = 3600.0
+
+
+def invite_link_of(campaign: dict[str, Any]) -> str | None:
+    """The Luma invite link a campaign's own emails send people to, when they all use exactly one."""
+    slugs = {
+        m.group(1)
+        for step in campaign.get("steps") or []
+        for v in step.get("variants") or []
+        if not v.get("disabled")
+        for m in LUMA_LINK.finditer(f"{v.get('subject') or ''}\n{v.get('body') or ''}")
+    }
+    return f"https://luma.com/{slugs.pop()}" if len(slugs) == 1 else None
+
+
+async def invite_links(refresh: bool = False) -> dict[str, str]:
+    """Campaign id -> the invite link in that campaign's emails. Saved for an hour (shared by every server
+    instance), because reading every campaign's emails takes a request per campaign."""
+    snap = await SNAPSHOTS.get("invite_links") or {}
+    fresh = time.time() - float(snap.get("at") or 0) < LINKS_TTL_S
+    if isinstance(snap.get("links"), dict) and fresh and not refresh:
+        return snap["links"]
+    try:
+        data = await sequences()
+    except HTTPException:
+        return snap.get("links") or {}  # Instantly busy or not connected: the last copy, or none
+    links = {c["id"]: link for c in data["campaigns"] if (link := invite_link_of(c))}
+    await SNAPSHOTS.put({"id": "invite_links", "at": time.time(), "synced": time.time(), "links": links})
+    return links
+
+
+@router.get("/invite-links")
+async def invite_links_route(refresh: bool = False) -> dict[str, Any]:
+    """The invite link found in each campaign's own emails, for replies when the Event Map has none."""
+    return {"links": await invite_links(refresh)}
+
+
 DAILY_DAYS = 120
 
 

@@ -99,10 +99,15 @@ lead's latest message, or decide a person should handle it. Answer with only one
 text:
 {"action": "draft|escalate|no_action", "body": "the reply with its placeholders, or empty",
 "reason": "why, when you escalate or take no action", "summary": "one short sentence for the team"}
-A person reads every draft before it is sent. There are no approved event facts in this run beyond what your
-skills say about the format: when the lead asks something they don't answer, escalate. The app does not know
-the event's name, date, time or city: never use {{EVENT_NAME}}, {{EVENT_DATE}}, {{EVENT_TIME}} or
-{{EVENT_CITY}}."""
+A person reads every draft before it is sent. The approved event facts are what your skills say about the
+format and what our own campaign emails in the conversation say (the event, its city and date): you may
+repeat those in your own words. When the lead asks something neither answers, escalate. Never use
+{{EVENT_NAME}}, {{EVENT_DATE}}, {{EVENT_TIME}} or {{EVENT_CITY}}: write the fact from our email instead."""
+
+WRITE_NOTE = """
+A person on the team pressed "Write with AI" for this conversation and is waiting: always answer with
+"action": "draft" and a complete reply. Where you need a fact that isn't in the conversation or your skills,
+leave a short blank in capitals and square brackets, like [EVENT TIME], for the person to fill in."""
 
 
 # ---------------------------------------------------------------- settings
@@ -166,7 +171,10 @@ def transcript(messages: list[dict[str, Any]]) -> str:
 
 
 async def link_status(campaign_id: str | None) -> tuple[bool, str]:
-    """Whether this campaign's Event Map row has a confirmed invite link, and how to tell the Reply Agent."""
+    """Whether a reply to this campaign can carry an invite link, and how to tell the Reply Agent.
+
+    The Event Map decides when it has a link for the campaign (it must be confirmed). When it has none, the
+    link in the campaign's own emails is used: the one these leads were already sent."""
     if not campaign_id:
         return False, "This reply has no campaign, so there is no invite link: don't use {{EVENT_LINK}}."
     try:
@@ -178,11 +186,16 @@ async def link_status(campaign_id: str | None) -> tuple[bool, str]:
         and bool(row.get("link") or row.get("eventId"))
         and row.get("confirmedVersion") == row.get("version")
     )
+    invite = "put {{EVENT_LINK}} on its own line to invite."
     if ok:
-        return (
-            True,
-            "This campaign has a confirmed invite link: put {{EVENT_LINK}} on its own line to invite.",
-        )
+        return True, f"This campaign has a confirmed invite link: {invite}"
+    if not (row and (row.get("link") or row.get("eventId"))):
+        try:
+            found = (await outreach.invite_links()).get(str(campaign_id))
+        except StoreError:
+            found = None
+        if found:
+            return True, f"This campaign's emails invite people to {found}: {invite}"
     return False, (
         "This campaign has no confirmed invite link yet, so don't use {{EVENT_LINK}}. If the lead wants the "
         "invite, say a teammate will send the details shortly."
@@ -319,9 +332,12 @@ async def _save(thread_id: str, **fields: Any) -> dict[str, Any]:
     return await outreach.INBOX_STATE.put(row)
 
 
-async def run_thread(thread_id: str, *, force: bool = False) -> dict[str, Any]:
+async def run_thread(thread_id: str, *, force: bool = False, write: bool = False) -> dict[str, Any]:
     """Triage the conversation's newest reply, then draft an answer when it is routed to the Reply Agent.
-    Work already done for the same reply is reused unless `force`."""
+    Work already done for the same reply is reused unless `force`.
+
+    `write` is the Inbox's "Write with AI": a draft now, whatever the route, with one model call when the
+    reply hasn't been sorted yet (sorting it can wait for "Sort new replies")."""
     t = await _thread_row(thread_id)
     state = (await outreach.INBOX_STATE.get(thread_id)) or {}
     email_id = t["email_id"]
@@ -334,20 +350,22 @@ async def run_thread(thread_id: str, *, force: bool = False) -> dict[str, Any]:
     )
 
     triage = state.get("triage") if (state.get("triage") or {}).get("email_id") == email_id else None
-    if triage is None or force:
+    if (triage is None and not write) or force:
         data, cost = await _ask(INBOX_MANAGER, TRIAGE_NOTE, context, f"Triage: reply from {who}")
         triage = {**clean_triage(data), "email_id": email_id, "at": now_iso(), "cost_usd": cost}
         await _save(thread_id, triage=triage)
 
     draft = state.get("draft") if (state.get("draft") or {}).get("email_id") == email_id else None
-    wants_reply = triage["route"] == "reply_agent" and not t.get("answered") and not t.get("done")
-    if wants_reply and (draft is None or force):
+    wants_reply = write or (triage["route"] == "reply_agent" and not t.get("answered") and not t.get("done"))
+    if wants_reply and (draft is None or force or write):
         has_link, link_note = await link_status(t.get("campaign_id"))
         prompt = (
-            f"{context}\n\nThe Inbox Manager's triage:\n{json.dumps(triage, ensure_ascii=False)}\n\n"
+            f"{context}\n\nThe Inbox Manager's triage:\n"
+            f"{json.dumps(triage, ensure_ascii=False) if triage else 'not sorted yet'}\n\n"
             f"Invite link: {link_note}"
         )
-        data, cost = await _ask(REPLY_AGENT, REPLY_NOTE, prompt, f"Draft: reply to {who}")
+        note = REPLY_NOTE + (WRITE_NOTE if write else "")
+        data, cost = await _ask(REPLY_AGENT, note, prompt, f"Draft: reply to {who}")
         action = (
             data.get("action") if data.get("action") in ("draft", "escalate", "no_action") else "escalate"
         )
@@ -432,10 +450,10 @@ async def after_new_reply(lead: str | None = None) -> None:
 
 
 @router.post("/run/{thread_id}")
-async def run_one(thread_id: str, force: bool = False) -> dict[str, Any]:
+async def run_one(thread_id: str, force: bool = False, write: bool = False) -> dict[str, Any]:
     outreach._check_thread(thread_id)
     try:
-        return await run_thread(thread_id, force=force)
+        return await run_thread(thread_id, force=force, write=write)
     except AgentFailed as exc:
         raise HTTPException(502, str(exc)) from exc
 

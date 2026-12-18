@@ -18,6 +18,7 @@ import React from "react";
 import { _v, si } from "../data/seed.js";
 import { supabaseAuth, supabaseDb } from "./supabaseStore.js";
 import { INSTANTLY_CHANGE_EVENT, liveCampaigns, loadInstantly } from "./instantlyLive.js";
+import { BASE } from "./brain.js";
 
 const STORE_KEY = "fnf.eventMap.v1";
 const EVENTS_KEY = "fnf.eventMap.events.v1";
@@ -118,7 +119,34 @@ function publish(patch) {
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
+/*
+  The invite link each campaign's own emails send people to (GET /api/outreach/invite-links). A reply uses it
+  when the campaign has no link in the Event Map at all; a link pasted here always wins, and must be confirmed.
+*/
+let foundLinks = {};
+let foundLoading = false;
+export const foundLinkFor = (campaignId) => foundLinks[campaignId] ?? null;
+
+function loadFoundLinks() {
+  if (foundLoading) return;
+  foundLoading = true;
+  fetch(`${BASE}/api/outreach/invite-links`)
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+    .then((d) => {
+      foundLinks = d?.links && typeof d.links === "object" ? d.links : {};
+      window.dispatchEvent(new Event(CHANGE_EVENT));
+    })
+    .catch(() => { foundLoading = false; }); // try again next time a page opens
+}
+
+/** The campaign's own link as an event, or null. */
+export function foundEvent(campaignId) {
+  const slug = lumaSlug(foundLinkFor(campaignId));
+  return slug ? { id: `found:${slug}`, name: `luma.com/${slug}`, slug, date: null, found: true } : null;
+}
+
 function start() {
+  loadFoundLinks();
   if (started) return;
   started = true;
   window.addEventListener(INSTANTLY_CHANGE_EVENT, () => {
@@ -246,7 +274,11 @@ export function resolveLink(campaignId, map) {
   if (!campaign) return { ok: false, reason: "Campaign not known for this conversation." };
   const row = map[campaignId];
   const event = rowEvent(row);
-  if (!event) return { ok: false, campaign, reason: `${campaign.name} has no invite link in the Event Map.` };
+  if (!event) {
+    const found = foundEvent(campaignId);
+    if (found) return { ok: true, campaign, event: found, url: eventUrl(found) };
+    return { ok: false, campaign, reason: `${campaign.name} has no invite link in the Event Map or in its emails.` };
+  }
   if (!isConfirmed(row)) return { ok: false, campaign, event, reason: `The event for ${campaign.name} is not confirmed yet.` };
   const h = hoursUntil(event);
   if (h !== null && h < LINK_CUTOFF_HOURS) {

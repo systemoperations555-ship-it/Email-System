@@ -587,3 +587,24 @@ async def test_brain_reads_sorted_replies_and_follow_ups(
     await o.sync_followups((await o.inbox())["threads"])
     fu = await run("follow_ups", {})
     assert fu["open"] == 2 and {r["status"] for r in fu["rows"]} == {"needs_attention", "scheduled"}
+
+
+def test_invite_links_are_read_once_an_hour_and_kept_when_instantly_is_busy(
+    monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]
+) -> None:
+    calls = {"n": 0, "fail": False}
+
+    async def sequences(refresh: bool = False) -> Any:
+        calls["n"] += 1
+        if calls["fail"]:
+            raise o.HTTPException(502, "Instantly is busy")
+        steps = [{"variants": [{"subject": "Invite", "body": "https://luma.com/sfvcrp012027?utm=x"}]}]
+        return {"campaigns": [{"id": "c1", "steps": steps}, {"id": "c2", "steps": []}]}
+
+    monkeypatch.setattr(o, "sequences", sequences)
+    assert asyncio.run(o.invite_links()) == {"c1": "https://luma.com/sfvcrp012027"}
+    assert asyncio.run(o.invite_links()) == {"c1": "https://luma.com/sfvcrp012027"} and calls["n"] == 1
+    calls["fail"] = True
+    assert asyncio.run(o.invite_links(refresh=True)) == {"c1": "https://luma.com/sfvcrp012027"}  # last copy
+    r = _client(monkeypatch).get("/api/outreach/invite-links")
+    assert r.json() == {"links": {"c1": "https://luma.com/sfvcrp012027"}}

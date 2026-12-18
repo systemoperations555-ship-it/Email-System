@@ -13,10 +13,11 @@ import {
 } from "lucide-react";
 import { Badge, PageHeader, Panel, StatStrip } from "../../components/ui.jsx";
 import { yr } from "../../lib/core.js";
-import { EMAIL_CAMPAIGNS, LINK_CUTOFF_HOURS, eventUrl, hoursUntil, isConfirmed, rowEvent, useEventMap } from "../../lib/eventMap.js";
+import { EMAIL_CAMPAIGNS, LINK_CUTOFF_HOURS, eventUrl, foundEvent, hoursUntil, isConfirmed, rowEvent, useEventMap } from "../../lib/eventMap.js";
 import { useInstantly } from "../../lib/instantlyLive.js";
 
-function rowState(row, event) {
+function rowState(row, event, found) {
+  if (!event && found) return { tone: "good", label: "From its emails", note: `Replies use ${found.name}, the link in this campaign's own emails. Paste a link to use another.` };
   if (!event) return { tone: "bad", label: "No link", note: "Replies to this campaign cannot include a link." };
   if (!isConfirmed(row)) {
     return { tone: "warn", label: row.confirmedVersion ? "Changed, confirm again" : "Needs confirmation", note: "Links stay off until someone confirms this row." };
@@ -80,7 +81,7 @@ function EventMapPage() {
   const rows = EMAIL_CAMPAIGNS.map((c) => {
     const row = map[c.id];
     const event = rowEvent(row);
-    return { c, row, event, state: rowState(row, event) };
+    return { c, row, event, state: rowState(row, event, foundEvent(c.id)) };
   });
   const count = (tone) => rows.filter((r) => r.state.tone === tone).length;
 
@@ -96,7 +97,7 @@ function EventMapPage() {
       <StatStrip
         items={[
           { label: "Campaigns", value: rows.length },
-          { label: "Confirmed", value: count("good"), tone: "good" },
+          { label: "Link ready", value: count("good"), tone: "good" },
           { label: "Need attention", value: count("warn"), tone: count("warn") ? "warn" : undefined },
           { label: "No link / blocked", value: count("bad"), tone: count("bad") ? "bad" : undefined },
         ]}

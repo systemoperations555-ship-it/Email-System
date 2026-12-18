@@ -129,8 +129,11 @@ export const sendReply = (emailId, body) => call("/api/outreach/inbox/reply", { 
 export const syncFollowUps = () => call("/api/outreach/followups/sync", { method: "POST" });
 
 /* The Inbox Manager and Reply Agent (backend app/api/inbox_agents.py). */
-export const runAgents = (threadId, force = false) =>
-  call(`/api/outreach/agents/run/${encodeURIComponent(threadId)}${force ? "?force=true" : ""}`, { method: "POST" });
+/** Sort one conversation and draft when it's routed to the Reply Agent; `write` drafts now, whatever the route. */
+export const runAgents = (threadId, { force = false, write = false } = {}) => {
+  const q = [force && "force=true", write && "write=true"].filter(Boolean).join("&");
+  return call(`/api/outreach/agents/run/${encodeURIComponent(threadId)}${q ? `?${q}` : ""}`, { method: "POST" });
+};
 export const runNewAgents = (limit = 5, days = 3) => call("/api/outreach/agents/run-new", { method: "POST", body: { limit, days } });
 export const agentSettings = () => call("/api/outreach/agents/settings");
 export const setAgentAutoRun = (autoRun) => call("/api/outreach/agents/settings", { method: "PUT", body: { auto_run: autoRun } });
