@@ -113,9 +113,14 @@ repeat those in your own words. When the lead asks something neither answers, es
 {{EVENT_NAME}}, {{EVENT_DATE}}, {{EVENT_TIME}} or {{EVENT_CITY}}: write the fact from our email instead."""
 
 WRITE_NOTE = """
-A person on the team pressed "Write with AI" for this conversation and is waiting: always answer with
-"action": "draft" and a complete reply. Where you need a fact that isn't in the conversation or your skills,
-leave a short blank in capitals and square brackets, like [EVENT TIME], for the person to fill in."""
+A person on the team will read this reply and send it themselves, so here you always write it. This
+overrides the rule above about escalating: never escalate or take no action, always answer with
+"action": "draft" and a complete reply. Answer what you can. Where the lead asks something the approved
+facts, your skills and our campaign emails don't answer (which investors attend, the venue address, a
+partnership offer...), never invent it: leave a short blank in capitals and square brackets, like
+[WHICH FUNDS ATTEND], and say in "reason", in one sentence, what the person must check before sending."""
+# Write attempts made under the WRITE_NOTE above. Earlier ones that declined are tried once more.
+WRITE_RULE = 2
 
 
 # ---------------------------------------------------------------- settings
@@ -385,6 +390,8 @@ async def run_thread(
             data.get("action") if data.get("action") in ("draft", "escalate", "no_action") else "escalate"
         )
         body = str(data.get("body") or "")[:4000]
+        if write and body.strip():
+            action = "draft"  # asked for a reply: one written with a note on what to check still counts
         if action == "draft" and not body.strip():
             action = "escalate"
         first = (t.get("name") or "").split(" ")[0] or None
@@ -396,6 +403,7 @@ async def run_thread(
             "summary": str(data.get("summary") or "")[:300],
             "has_link": has_link,
             "write": write,  # written on request: never asked for again for this reply
+            **({"rule": WRITE_RULE} if write else {}),
             "at": now_iso(),
             "cost_usd": cost,
         }
@@ -475,10 +483,11 @@ def _unwritten(
 
 
 def _has_draft(draft: dict[str, Any] | None, email_id: str) -> bool:
-    """A reply to put in the box, or an attempt in write mode already made for this reply (so a model
-    that declines isn't asked again on every pass)."""
+    """A reply to put in the box, or an attempt under the current write rule already made for this reply
+    (so a model that declines isn't asked again on every pass)."""
     d = draft or {}
-    return d.get("email_id") == email_id and (d.get("action") == "draft" or bool(d.get("write")))
+    tried = bool(d.get("write")) and d.get("rule") == WRITE_RULE
+    return d.get("email_id") == email_id and (d.get("action") == "draft" or tried)
 
 
 async def prewrite(

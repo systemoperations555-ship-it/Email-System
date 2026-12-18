@@ -320,7 +320,7 @@ def test_write_with_ai_drafts_any_reply_with_one_call(model: dict[str, Any]) -> 
     out = run(ia.run_thread("t1", write=True))  # not sorted yet: only the Reply Agent runs
     assert out["triage"] is None and out["draft"]["action"] == "draft"
     assert [c["role"] for c in model["calls"]] == ["reply_agent"]
-    assert "Write with AI" in model["calls"][0]["system"] and "not sorted yet" in model["calls"][0]["prompt"]
+    assert "never escalate" in model["calls"][0]["system"] and "not sorted yet" in model["calls"][0]["prompt"]
     assert model["calls"][0]["model"] == ia.FAST_MODEL  # a person is waiting: the fast model
     # A reply sorted for a person still gets a draft when someone asks for one, and a fresh one each time.
     model["answers"][ia.INBOX_MANAGER] = {**TRIAGE, "route": "human", "handoff_to": "investor"}
@@ -395,6 +395,28 @@ def test_a_declined_write_is_not_asked_again(model: dict[str, Any]) -> None:
     assert first["written"] == len(_waiting())
     calls = len(model["calls"])
     assert run(ia.prewrite(days=3650))["written"] == 0 and len(model["calls"]) == calls
+
+
+def test_write_keeps_a_reply_the_model_marked_for_a_person(model: dict[str, Any]) -> None:
+    """Positive leads with a question the facts don't answer used to get no draft at all."""
+    model["answers"][ia.REPLY_AGENT] = {
+        "action": "escalate",
+        "body": "Hey {{FIRST_NAME}},\n\nThe funds attending: [WHICH FUNDS ATTEND].\n\n{{SENDER_FIRST_NAME}}",
+        "reason": "Confirm the fund lineup.",
+    }
+    d = run(ia.run_thread("t1", write=True))["draft"]
+    assert d["action"] == "draft" and "[WHICH FUNDS ATTEND]" in d["body"]
+    assert d["reason"] == "Confirm the fund lineup."  # shown as what to check before sending
+    note = model["calls"][-1]["system"]
+    assert "never escalate" in note and "[WHICH FUNDS ATTEND]" in note
+
+
+def test_a_write_declined_under_the_old_rule_is_tried_once_more(model: dict[str, Any]) -> None:
+    t = next(r for r in run(o.inbox())["threads"] if r["id"] in _waiting())
+    old = {"email_id": t["email_id"], "action": "escalate", "body": "", "write": True}
+    run(o.INBOX_STATE.put({"id": t["id"], "draft": old}))
+    assert t["id"] in run(ia.prewrite(days=3650))["drafts"]
+    assert run(o.INBOX_STATE.get(t["id"]))["draft"]["rule"] == ia.WRITE_RULE
 
 
 def test_prewrite_stops_without_a_model_key(model: dict[str, Any]) -> None:

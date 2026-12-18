@@ -208,6 +208,9 @@ function AgentNote({ t, busy, error, hasDraft, onWrite }) {
           <div>{route}</div>
         </div>
       ) : null}
+      {d?.action === "draft" && d.write && d.reason && (
+        <p className="mt-1.5 text-warning"><span className="font-medium">Check before sending:</span> {d.reason}</p>
+      )}
       {error && <p role="alert" className="mt-1.5 text-danger">{error}</p>}
     </div>
   );
@@ -376,7 +379,9 @@ function OutreachInboxPage() {
   const autoAsked = React.useRef(new Set());
   React.useEffect(() => {
     if (!autoOn || !msg || !needsReply(msg) || agentBusy) return;
-    if (msg.draft || (drafts[msg.id] ?? "").trim() || autoAsked.current.has(msg.id)) return;
+    // Only a written reply, or a refusal under the current write rule (2), counts: the batches do the same.
+    const tried = msg.draft && (msg.draft.action === "draft" || msg.draft.rule >= 2);
+    if (tried || (drafts[msg.id] ?? "").trim() || autoAsked.current.has(msg.id)) return;
     autoAsked.current.add(msg.id);
     writeWithAI(msg);
     // eslint-disable-next-line react-hooks/exhaustive-deps
