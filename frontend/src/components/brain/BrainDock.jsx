@@ -636,7 +636,6 @@ export function BrainDock() {
           aria-label={d.open ? "Minimise Ask the Brain (Ctrl+J)" : "Open Ask the Brain (Ctrl+J)"} title="Ask the Brain (Ctrl+J)"
         >
           {d.open ? <ChevronDownIcon size={22} className="text-ink" /> : <BrainOrb size={32} />}
-          {!d.open && <span className="brain-fab-label">Ask the Brain</span>}
           {!d.open && pending > 0 && <span className="brain-fab-badge" aria-label={`${pending} change${pending === 1 ? "" : "s"} waiting for approval`}>{pending}</span>}
         </button>
       )}

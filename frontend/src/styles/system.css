@@ -787,19 +787,17 @@
 @keyframes brain-fab-in { from { opacity: 0; transform: scale(0.6); } to { opacity: 1; transform: none; } }
 .brain-fab {
   position: fixed; right: 20px; bottom: 20px; z-index: 50;
-  display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 20px 0 12px; border-radius: 999px;
+  display: flex; align-items: center; justify-content: center; width: 56px; height: 56px; padding: 0; border-radius: 999px;
   background: rgb(var(--glass) / 0.92);
   backdrop-filter: blur(30px) saturate(180%); -webkit-backdrop-filter: blur(30px) saturate(180%);
   border: 1px solid var(--glass-edge);
   box-shadow: 0 0 0 0.5px var(--glass-rim), 0 14px 34px -12px rgb(10 20 50 / 0.45);
-  transition: transform 0.25s var(--spring), box-shadow 0.2s ease, width 0.25s var(--spring);
+  transition: transform 0.25s var(--spring), box-shadow 0.2s ease;
   animation: brain-fab-in 0.45s var(--spring) both;
 }
 .brain-fab:hover { transform: translateY(-2px); box-shadow: 0 0 0 0.5px var(--glass-rim), 0 20px 44px -14px rgb(10 20 50 / 0.5); }
 .brain-fab:active { transform: scale(0.95); transition-duration: 0.08s; }
 .brain-fab:focus-visible { outline: none; box-shadow: 0 0 0 3px rgb(var(--accent) / 0.45), 0 14px 34px -12px rgb(10 20 50 / 0.45); }
-.brain-fab.is-open { width: 56px; padding: 0; justify-content: center; }
-.brain-fab-label { font-size: 13.5px; font-weight: 600; color: rgb(var(--ink)); white-space: nowrap; }
 .brain-fab-badge {
   position: absolute; top: -4px; right: -2px; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px;
   display: inline-flex; align-items: center; justify-content: center;
@@ -819,8 +817,7 @@
 .brain-widget.is-wide { width: min(600px, calc(100vw - 40px)); height: min(780px, calc(100vh - 120px)); }
 .brain-widget.is-phone { inset: 0; width: auto; height: auto; border-radius: 0; border: 0; }
 @media (max-width: 639px) {
-  .brain-fab { right: 16px; bottom: 16px; width: 56px; padding: 0; justify-content: center; }
-  .brain-fab-label { display: none; }
+  .brain-fab { right: 16px; bottom: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .brain-fab, .brain-widget { animation: none; transition: none; }

@@ -61,7 +61,19 @@ export function lumaSlug(link) {
   return m ? m[1] : null;
 }
 
-export const eventUrl = (event) => (event?.slug ? `https://luma.com/${event.slug}` : null);
+/**
+ * The full link as pasted, on luma.com: "lu.ma/abc?utm_source=x" -> "https://luma.com/abc?utm_source=x".
+ * The part after the event name (a source ID, ?tk=...) is kept, so registrations are tracked. Null if not Luma.
+ */
+export function lumaUrl(link) {
+  const text = String(link ?? "").trim();
+  const slug = lumaSlug(text);
+  if (!slug || /\s/.test(text)) return null;
+  const tail = text.match(/[?#].*$/)?.[0] ?? "";
+  return `https://luma.com/${slug}${tail}`.slice(0, 500);
+}
+
+export const eventUrl = (event) => event?.url ?? (event?.slug ? `https://luma.com/${event.slug}` : null);
 
 /**
  * The event a campaign row points to: its pasted invite link (row.link), or, for rows saved before links were
@@ -70,7 +82,7 @@ export const eventUrl = (event) => (event?.slug ? `https://luma.com/${event.slug
  */
 export function rowEvent(row) {
   const slug = lumaSlug(row?.link);
-  if (slug) return { id: `link:${slug}`, name: `luma.com/${slug}`, slug, date: null, pasted: true };
+  if (slug) return { id: `link:${slug}`, name: `luma.com/${slug}`, slug, url: lumaUrl(row.link), date: null, pasted: true };
   return eventById(row?.eventId);
 }
 
@@ -141,8 +153,9 @@ function loadFoundLinks() {
 
 /** The campaign's own link as an event, or null. */
 export function foundEvent(campaignId) {
-  const slug = lumaSlug(foundLinkFor(campaignId));
-  return slug ? { id: `found:${slug}`, name: `luma.com/${slug}`, slug, date: null, found: true } : null;
+  const link = foundLinkFor(campaignId);
+  const slug = lumaSlug(link);
+  return slug ? { id: `found:${slug}`, name: `luma.com/${slug}`, slug, url: lumaUrl(link), date: null, found: true } : null;
 }
 
 function start() {
@@ -221,6 +234,7 @@ export async function addEvent({ name, city, date, link, instantlyCampaign }) {
     city: String(city ?? "").trim().slice(0, 60),
     date,
     slug,
+    url: lumaUrl(link),
     instantlyCampaign: cleanCampaign(instantlyCampaign),
     custom: true,
     by: session?.user?.email ?? null,
@@ -332,8 +346,8 @@ export function useEventMap() {
     const row = map[campaignId];
     const text = String(link ?? "").trim();
     const slug = lumaSlug(text);
-    if (text && !slug) return Promise.reject(new Error("Paste a Luma event link, like https://luma.com/your-event."));
-    const next = slug ? `https://luma.com/${slug}` : null;
+    if (text && !(slug && lumaUrl(text))) return Promise.reject(new Error("Paste a Luma event link, like https://luma.com/your-event."));
+    const next = slug ? lumaUrl(text) : null; // the whole link, source ID and all
     if ((row?.link ?? null) === next && !row?.eventId) return Promise.resolve();
     return saveRow(campaignId, { ...row, link: next, eventId: null, version: (row?.version ?? 0) + 1 });
   };
