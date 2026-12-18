@@ -17,6 +17,7 @@ Inbox, or on a capped batch of recent replies. Every run is logged in Agent Acti
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from datetime import UTC, datetime, timedelta
@@ -84,6 +85,11 @@ AUTO_BATCH = 1  # per new-reply webhook (it runs inside that request): only the 
 FAST_MODEL = "claude-haiku-5-5"
 LEAD_FENCE = re.compile(r"<\s*/?\s*lead_email\b[^>]*>", re.IGNORECASE)
 AUTO_DAYS = 2
+# Prewritten drafts: every conversation the Inbox lists under "Needs reply" gets one, on the fast model.
+REPLY_CATEGORIES = ("interested", "meeting_requested", "question", "other")
+PREWRITE_DAYS = 90
+HOT = ("interested", "meeting_requested")  # written first
+PREWRITE_PARALLEL = 4
 TRANSCRIPT_MESSAGES = 8
 MESSAGE_CHARS = 3000
 
@@ -385,6 +391,7 @@ async def run_thread(thread_id: str, *, force: bool = False, write: bool = False
             "reason": str(data.get("reason") or "")[:400],
             "summary": str(data.get("summary") or "")[:300],
             "has_link": has_link,
+            "write": write,  # written on request: never asked for again for this reply
             "at": now_iso(),
             "cost_usd": cost,
         }
@@ -439,6 +446,82 @@ async def run_new(
     }
 
 
+def needs_reply(t: dict[str, Any]) -> bool:
+    """The Inbox's "Needs reply" (needsReply in frontend/src/lib/outreachLive.js)."""
+    return (
+        not t.get("archived")
+        and not t.get("done")
+        and not t.get("answered")
+        and t.get("category") in REPLY_CATEGORIES
+    )
+
+
+def _unwritten(
+    threads: list[dict[str, Any]], state: dict[str, dict[str, Any]], days: int
+) -> list[dict[str, Any]]:
+    """Conversations waiting for an answer that have no draft for their newest reply yet."""
+    since = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+    return [
+        t
+        for t in threads
+        if t["received_at"] >= since
+        and needs_reply(t)
+        and not _has_draft((state.get(t["id"]) or {}).get("draft"), t["email_id"])
+    ]
+
+
+def _has_draft(draft: dict[str, Any] | None, email_id: str) -> bool:
+    """A reply to put in the box, or an attempt in write mode already made for this reply (so a model
+    that declines isn't asked again on every pass)."""
+    d = draft or {}
+    return d.get("email_id") == email_id and (d.get("action") == "draft" or bool(d.get("write")))
+
+
+async def prewrite(
+    limit: int = MAX_BATCH,
+    days: int = PREWRITE_DAYS,
+    lead: str | None = None,
+    *,
+    only_lead: bool = False,
+) -> dict[str, Any]:
+    """Write a draft for up to `limit` waiting conversations, newest first, so each one opens with its
+    answer already in the reply box. One fast-model call each, PREWRITE_PARALLEL at a time."""
+    data = await outreach.inbox()
+    state = {r["id"]: r for r in await outreach.INBOX_STATE.list()}
+    todo = _unwritten(data["threads"], state, days)
+    who = (lead or "").lower()
+    if only_lead:
+        todo = [t for t in todo if who and t.get("lead") == who]
+    # Interested leads and meeting requests first, newest first within each.
+    batch = sorted(todo, key=lambda t: (t["category"] in HOT, t["received_at"]), reverse=True)[:limit]
+    sem = asyncio.Semaphore(PREWRITE_PARALLEL)
+    drafts: dict[str, Any] = {}
+    errors: list[str] = []
+    stop = False
+
+    async def one(t: dict[str, Any]) -> None:
+        nonlocal stop
+        async with sem:
+            if stop:
+                return
+            try:
+                out = await run_thread(t["id"], write=True)
+            except AgentFailed as exc:
+                errors.append(str(exc))
+                stop = stop or exc.fatal  # no model key: every other one would fail the same way
+                return
+            drafts[t["id"]] = out["draft"]
+
+    await asyncio.gather(*(one(t) for t in batch))
+    return {
+        "written": len(drafts),
+        "failed": len(errors),
+        "left": len(todo) - len(drafts),
+        "drafts": drafts,
+        "errors": errors[:3],
+    }
+
+
 async def after_new_reply(lead: str | None = None) -> None:
     """Called after the Instantly webhook. Best effort: a failure is logged, never raised."""
     try:
@@ -447,6 +530,9 @@ async def after_new_reply(lead: str | None = None) -> None:
         # Only the reply that just arrived, so Instantly isn't kept waiting; "Sort new replies" does the rest.
         out = await run_new(lead=lead, only_lead=True)
         log.info("agents_after_reply", **{k: v for k, v in out.items() if k != "errors"})
+        # Sorted for a person, or not sorted: it still opens with a draft in the reply box.
+        wrote = await prewrite(limit=1, lead=lead, only_lead=True)
+        log.info("agents_prewrite_after_reply", written=wrote["written"], failed=wrote["failed"])
     except Exception as exc:  # the webhook must still answer
         log.warning("agents_after_reply_failed", error=str(exc)[:200])
 
@@ -471,3 +557,15 @@ class BatchIn(BaseModel):
 @router.post("/run-new")
 async def run_batch(body: BatchIn) -> dict[str, Any]:
     return await run_new(limit=body.limit, days=body.days)
+
+
+class PrewriteIn(BaseModel):
+    limit: int = Field(8, ge=1, le=MAX_BATCH)
+
+
+@router.post("/prewrite")
+async def prewrite_batch(body: PrewriteIn) -> dict[str, Any]:
+    """The Inbox calls this while open, until each waiting conversation has a draft. Off with auto-run."""
+    if not await auto_run():
+        return {"written": 0, "failed": 0, "left": 0, "drafts": {}, "errors": [], "off": True}
+    return await prewrite(limit=body.limit)

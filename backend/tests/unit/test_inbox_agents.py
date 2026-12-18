@@ -338,3 +338,85 @@ def test_write_route(model: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> 
 def test_background_drafts_keep_the_agent_setup_model(model: dict[str, Any]) -> None:
     run(ia.run_thread("t1"))
     assert [c["model"] for c in model["calls"]] == [None, None]
+
+
+# ---------------------------------------------------------------- prewritten drafts
+
+
+def _waiting() -> set[str]:
+    return {t["id"] for t in run(o.inbox())["threads"] if ia.needs_reply(t)}
+
+
+def test_prewrite_fills_every_waiting_conversation_once(model: dict[str, Any]) -> None:
+    waiting = _waiting()
+    assert waiting  # the fixture has conversations waiting for an answer
+    out = run(ia.prewrite(days=3650))
+    assert set(out["drafts"]) == waiting and out["written"] == len(waiting) and out["left"] == 0
+    assert {c["role"] for c in model["calls"]} == {ia.REPLY_AGENT}  # no sorting: one call each
+    assert all(c["model"] == ia.FAST_MODEL for c in model["calls"])
+    rows = {t["id"]: t for t in run(o.inbox())["threads"]}
+    assert all(rows[i]["draft"]["action"] == "draft" for i in waiting)  # the Inbox shows them
+    calls = len(model["calls"])
+    assert run(ia.prewrite(days=3650))["written"] == 0 and len(model["calls"]) == calls  # nothing again
+
+
+def test_prewrite_skips_what_needs_no_answer(model: dict[str, Any]) -> None:
+    rows = run(o.inbox())["threads"]
+    waiting = _waiting()
+    skipped = {t["lead"] for t in rows if t["id"] not in waiting}
+    assert skipped  # out of office, not interested...
+    run(ia.prewrite(days=3650))
+    asked = {c["prompt"].split("<", 1)[1].split(">", 1)[0] for c in model["calls"]}  # "Lead: Name <email>"
+    assert asked == {t["lead"] for t in rows if t["id"] in waiting} and not asked & skipped
+
+
+def test_a_declined_write_is_not_asked_again(model: dict[str, Any]) -> None:
+    model["answers"][ia.REPLY_AGENT] = {"action": "escalate", "body": "", "reason": "legal question"}
+    first = run(ia.prewrite(days=3650))
+    assert first["written"] == len(_waiting())
+    calls = len(model["calls"])
+    assert run(ia.prewrite(days=3650))["written"] == 0 and len(model["calls"]) == calls
+
+
+def test_prewrite_stops_without_a_model_key(model: dict[str, Any]) -> None:
+    model["answers"][ia.REPLY_AGENT] = ClaudeNotConfigured("no key")
+    out = run(ia.prewrite(days=3650))
+    assert out["written"] == 0 and out["failed"] >= 1 and len(model["calls"]) <= ia.PREWRITE_PARALLEL
+
+
+def test_prewrite_route_follows_auto_run(model: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    async def wide(limit: int = ia.MAX_BATCH, **_: Any) -> Any:
+        return await PREWRITE(limit=limit, days=3650)
+
+    PREWRITE = ia.prewrite
+    monkeypatch.setattr(ia, "prewrite", wide)
+    c = _client(monkeypatch)
+    run(ia.AGENT_SETTINGS.put({"id": ia.INBOX_MANAGER, "auto_run": False}))
+    r = c.post("/api/outreach/agents/prewrite", json={"limit": 2})
+    assert r.json()["off"] is True and model["calls"] == []
+    run(ia.AGENT_SETTINGS.put({"id": ia.INBOX_MANAGER, "auto_run": True}))
+    body = c.post("/api/outreach/agents/prewrite", json={"limit": 2}).json()
+    assert body["written"] == min(2, len(_waiting())) and body["left"] == len(_waiting()) - body["written"]
+
+
+def test_a_new_reply_sorted_for_a_person_still_gets_a_draft(model: dict[str, Any]) -> None:
+    model["answers"][ia.INBOX_MANAGER] = {**TRIAGE, "route": "human", "handoff_to": "investor"}
+    lead = next(t["lead"] for t in run(o.inbox())["threads"] if ia.needs_reply(t))
+    out = run(ia.prewrite(days=3650, lead=lead, only_lead=True))
+    assert out["written"] == 1 and len(model["calls"]) == 1
+
+
+def test_interested_leads_are_written_first(model: dict[str, Any]) -> None:
+    open_rows = sorted(
+        (t for t in run(o.inbox())["threads"] if not t.get("answered") and not t.get("done")),
+        key=lambda t: t["received_at"],
+    )
+    # The newest is a question and the oldest is interested: by date alone, the question would go first.
+    run(o.INBOX_STATE.put({"id": open_rows[-1]["id"], "category": "question"}))
+    run(o.INBOX_STATE.put({"id": open_rows[0]["id"], "category": "interested"}))
+    rows = [t for t in run(o.inbox())["threads"] if ia.needs_reply(t)]
+    assert any(t["category"] in ia.HOT for t in rows) and any(t["category"] not in ia.HOT for t in rows)
+    hot = {t["lead"] for t in rows if t["category"] in ia.HOT}
+    run(ia.prewrite(limit=len(hot), days=3650))
+    asked = {c["prompt"].split("<", 1)[1].split(">", 1)[0] for c in model["calls"]}
+    assert asked == hot

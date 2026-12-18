@@ -26,6 +26,7 @@ import {
   CATEGORY,
   HANDOFF,
   agentSettings,
+  prewriteDrafts,
   cachedThread,
   loadThread,
   markThreadRead,
@@ -351,6 +352,36 @@ function OutreachInboxPage() {
       setAgentBusy(null);
     }
   };
+  /* Every conversation waiting for an answer opens with its draft already in the reply box: while this page is
+     open, the server writes the missing ones in batches (fast model) and each lands in its box as it arrives.
+     Off when the agents' auto-run is off. */
+  const autoOn = !!(auto?.auto_run && auto?.model_ready);
+  React.useEffect(() => {
+    if (!autoOn) return undefined;
+    let alive = true;
+    (async () => {
+      for (let round = 0; alive && round < 25; round++) {
+        let r;
+        try { r = await prewriteDrafts(8); } catch { return; } // tried again next time the Inbox opens
+        if (!alive) return;
+        const got = Object.entries(r.drafts ?? {});
+        if (got.length) setLocal((l) => ({ ...l, ...Object.fromEntries(got.map(([id, d]) => [id, { ...l[id], draft: d }])) }));
+        if (r.off || !r.left || !r.written) return;
+      }
+    })();
+    return () => { alive = false; };
+  }, [autoOn]);
+
+  /* Opening one that has no draft yet writes it now, without waiting for its turn in the batches. */
+  const autoAsked = React.useRef(new Set());
+  React.useEffect(() => {
+    if (!autoOn || !msg || !needsReply(msg) || agentBusy) return;
+    if (msg.draft || (drafts[msg.id] ?? "").trim() || autoAsked.current.has(msg.id)) return;
+    autoAsked.current.add(msg.id);
+    writeWithAI(msg);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoOn, msg?.id, msg?.draft]);
+
   const sortNew = async () => {
     setAgentBusy("new");
     setBatchNote(null);

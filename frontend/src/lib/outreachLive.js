@@ -136,6 +136,8 @@ export const runAgents = (threadId, { force = false, write = false } = {}) => {
 };
 export const runNewAgents = (limit = 5, days = 3) => call("/api/outreach/agents/run-new", { method: "POST", body: { limit, days } });
 export const agentSettings = () => call("/api/outreach/agents/settings");
+/** Write drafts for up to `limit` waiting conversations (newest first). Returns {written, left, drafts: {id: draft}}. */
+export const prewriteDrafts = (limit = 8) => call("/api/outreach/agents/prewrite", { method: "POST", body: { limit } });
 export const setAgentAutoRun = (autoRun) => call("/api/outreach/agents/settings", { method: "PUT", body: { auto_run: autoRun } });
 
 /** Who the Inbox Manager hands a reply to, in words. */
