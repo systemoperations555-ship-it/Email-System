@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Any
 
+import time
+
 import httpx
 import pytest
 from fastapi import HTTPException
@@ -129,6 +131,39 @@ async def test_bad_tokens_and_outages(
     with pytest.raises(HTTPException) as e:
         await auth._verify("t", "anon")
     assert e.value.status_code == code and msg in str(e.value.detail)
+
+
+async def test_team_list_outage_is_a_503_and_not_remembered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A busy database used to be cached as "not on the team list" for 5 minutes: real members got 403s."""
+    _env(monkeypatch, SUPABASE_URL="https://p.supabase.co")
+    _supabase(monkeypatch, lambda _r: httpx.Response(200, json={"email": "member@ff.com"}))
+    monkeypatch.setattr(auth, "use_cloud", lambda: True)
+    up = {"now": False}
+
+    async def sql(*_a: Any) -> Any:
+        if not up["now"]:
+            raise StoreError("too many clients")
+        return True
+
+    monkeypatch.setattr(auth, "_sql", sql)
+    with pytest.raises(HTTPException) as e:
+        await auth._verify("t", "anon")
+    assert e.value.status_code == 503 and not auth._tokens
+    up["now"] = True
+    assert await auth._verify("t", "anon") == ("member@ff.com", True)  # asked again, not a cached "no"
+
+
+async def test_a_no_is_kept_briefly(monkeypatch: pytest.MonkeyPatch) -> None:
+    _env(monkeypatch, SUPABASE_URL="https://p.supabase.co")
+    _supabase(monkeypatch, lambda _r: httpx.Response(200, json={"email": "new@ff.com"}))
+
+    async def no(*_a: Any) -> Any:
+        return False
+
+    monkeypatch.setattr(auth, "_sql", no)
+    assert await auth._verify("t", "anon") == ("new@ff.com", False)
+    ((expires, _, _),) = auth._tokens.values()
+    assert expires - time.time() <= auth.NOT_MEMBER_TTL_S
 
 
 async def test_unknown_project_is_a_503_not_a_pass(monkeypatch: pytest.MonkeyPatch) -> None:

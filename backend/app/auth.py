@@ -34,6 +34,7 @@ log = get_logger(__name__)
 
 _LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 TOKEN_TTL_S = 300.0
+NOT_MEMBER_TTL_S = 30.0  # a "no" is asked again soon, so someone just added gets in quickly
 _tokens: dict[str, tuple[float, str, bool]] = {}  # sha256(token) -> (expires, email, member)
 
 
@@ -116,10 +117,17 @@ async def _verify(token: str, apikey: str | None) -> tuple[str, bool]:
     email = str(r.json().get("email") or "").lower()
     if not email:
         raise HTTPException(401, "Your sign-in has no email address.")
-    member = await is_member(email)
+    try:
+        # Strict: a team list that can't be read right now is not a "no". Answering "not a member" (and
+        # keeping that answer) shut real members out with 403s whenever the database was briefly busy.
+        member = await is_member(email, strict=True)
+    except StoreError as exc:
+        log.warning("team_list_unreachable", error=str(exc)[:200])
+        msg = "The team list couldn't be checked just now. Try again in a moment."
+        raise HTTPException(503, msg) from exc
     if len(_tokens) > 500:
         _tokens.clear()
-    _tokens[key] = (time.time() + TOKEN_TTL_S, email, member)
+    _tokens[key] = (time.time() + (TOKEN_TTL_S if member else NOT_MEMBER_TTL_S), email, member)
     return email, member
 
 
