@@ -80,6 +80,8 @@ CATEGORY_OF = {
 SKIP_CATEGORIES = ("out_of_office", "auto_reply")  # the rules already sort these well; no model call needed
 MAX_BATCH = 10
 AUTO_BATCH = 1  # per new-reply webhook (it runs inside that request): only the reply that arrived
+# "Write with AI" answers in seconds on Haiku; background drafts keep the Agent Setup model.
+FAST_MODEL = "claude-haiku-5-5"
 LEAD_FENCE = re.compile(r"<\s*/?\s*lead_email\b[^>]*>", re.IGNORECASE)
 AUTO_DAYS = 2
 TRANSCRIPT_MESSAGES = 8
@@ -290,11 +292,14 @@ class AgentFailed(RuntimeError):
         self.fatal = fatal  # every other run would fail the same way (no model key)
 
 
-async def _ask(role: str, note: str, prompt: str, summary: str) -> tuple[dict[str, Any], float | None]:
+async def _ask(
+    role: str, note: str, prompt: str, summary: str, *, fast: bool = False
+) -> tuple[dict[str, Any], float | None]:
+    """`fast` (Write with AI, where a person is waiting) uses FAST_MODEL when the agent runs on Claude."""
     system = with_skills(prompt_for(role) or "", skills_for(role), has_tools=False) + "\n" + note
     started = now_iso()
     try:
-        r = await run_model(role, system, prompt, get_settings())
+        r = await run_model(role, system, prompt, get_settings(), claude_model=FAST_MODEL if fast else None)
     except ClaudeNotConfigured as exc:
         raise AgentFailed("No AI model key is saved. Add one on the Integrations page.", fatal=True) from exc
     except ClaudeCallFailed as exc:
@@ -365,7 +370,7 @@ async def run_thread(thread_id: str, *, force: bool = False, write: bool = False
             f"Invite link: {link_note}"
         )
         note = REPLY_NOTE + (WRITE_NOTE if write else "")
-        data, cost = await _ask(REPLY_AGENT, note, prompt, f"Draft: reply to {who}")
+        data, cost = await _ask(REPLY_AGENT, note, prompt, f"Draft: reply to {who}", fast=write)
         action = (
             data.get("action") if data.get("action") in ("draft", "escalate", "no_action") else "escalate"
         )

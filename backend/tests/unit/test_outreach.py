@@ -215,6 +215,9 @@ def test_inbox_lists_every_conversation(monkeypatch: pytest.MonkeyPatch, fake: d
     assert ids[0] == "t1" and set(ids) == {"t1", "t2", "t3", "t4", "t5"}
     by = {t["id"]: t for t in body["threads"]}
     assert by["t2"]["category"] == "out_of_office" and by["t4"]["category"] == "not_interested"
+    # Each row carries its newest reply in full (up to ROW_TEXT), so the Inbox shows it the moment it opens.
+    assert all(t["text"] and len(t["text"]) <= o.ROW_TEXT for t in body["threads"])
+    assert all(t["preview"].rstrip("…") in " ".join(t["text"].split()) for t in body["threads"])
     assert SECRET not in r.text
 
 

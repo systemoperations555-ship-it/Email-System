@@ -42,8 +42,10 @@ def model(monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]) -> dict[str, An
     """Fake model: answers per role from `answers`, and records every prompt."""
     seen: dict[str, Any] = {"calls": [], "answers": {ia.INBOX_MANAGER: TRIAGE, ia.REPLY_AGENT: DRAFT}}
 
-    async def run_model(role: str, system: str, prompt: str, settings: Any, **_: Any) -> ClaudeResult:
-        seen["calls"].append({"role": role, "system": system, "prompt": prompt})
+    async def run_model(role: str, system: str, prompt: str, settings: Any, **kw: Any) -> ClaudeResult:
+        seen["calls"].append(
+            {"role": role, "system": system, "prompt": prompt, "model": kw.get("claude_model")}
+        )
         answer = seen["answers"][role]
         if isinstance(answer, Exception):
             raise answer
@@ -319,6 +321,7 @@ def test_write_with_ai_drafts_any_reply_with_one_call(model: dict[str, Any]) -> 
     assert out["triage"] is None and out["draft"]["action"] == "draft"
     assert [c["role"] for c in model["calls"]] == ["reply_agent"]
     assert "Write with AI" in model["calls"][0]["system"] and "not sorted yet" in model["calls"][0]["prompt"]
+    assert model["calls"][0]["model"] == ia.FAST_MODEL  # a person is waiting: the fast model
     # A reply sorted for a person still gets a draft when someone asks for one, and a fresh one each time.
     model["answers"][ia.INBOX_MANAGER] = {**TRIAGE, "route": "human", "handoff_to": "investor"}
     run(ia.run_thread("t1", force=True))
@@ -330,3 +333,8 @@ def test_write_with_ai_drafts_any_reply_with_one_call(model: dict[str, Any]) -> 
 def test_write_route(model: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     r = _client(monkeypatch).post("/api/outreach/agents/run/t1?write=true")
     assert r.status_code == 200 and r.json()["draft"]["body"].startswith("Hey Dana")
+
+
+def test_background_drafts_keep_the_agent_setup_model(model: dict[str, Any]) -> None:
+    run(ia.run_thread("t1"))
+    assert [c["model"] for c in model["calls"]] == [None, None]

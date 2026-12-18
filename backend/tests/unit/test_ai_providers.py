@@ -207,9 +207,15 @@ async def test_run_model_routes_by_choice(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(openai_compat, "run_claude", fake_claude)
     monkeypatch.setattr(openai_compat, "run_openai", fake_openai)
     assert await openai_compat.run_model("brain", "S", "P", _settings()) == "c"
+    assert (
+        await openai_compat.run_model("brain", "S", "P", _settings(), claude_model="claude-haiku-5-5") == "c"
+    )
+    assert seen["claude"] == "claude-haiku-5-5"  # another Claude model for this one call
     providers.set_model_choice("brain", "groq", "llama-3.3-70b-versatile")
-    assert await openai_compat.run_model("brain", "S", "P", _settings()) == "o"
-    assert seen["openai"] == ("groq", "llama-3.3-70b-versatile")
+    assert (
+        await openai_compat.run_model("brain", "S", "P", _settings(), claude_model="claude-haiku-5-5") == "o"
+    )
+    assert seen["openai"] == ("groq", "llama-3.3-70b-versatile")  # another provider is kept
 
 
 def test_claude_history_alternates_and_drops_a_trailing_user_turn() -> None:

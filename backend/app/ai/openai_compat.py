@@ -235,8 +235,10 @@ async def run_model(
     tools: list[Tool] | None = None,
     tool_log: list[str] | None = None,
     history: History | None = None,
+    claude_model: str | None = None,
 ) -> ClaudeResult:
-    """Ask the model chosen for `role` (Agent Setup), with the same tools and limits on any provider."""
+    """Ask the model chosen for `role` (Agent Setup), with the same tools and limits on any provider.
+    `claude_model` swaps in another Claude model when the role runs on Claude (another provider is kept)."""
     choice = model_choice(role, settings)
     if choice["provider"] == "anthropic":
         return await run_claude(
@@ -247,7 +249,7 @@ async def run_model(
             tools=tools,
             tool_log=tool_log,
             history=history,
-            model=choice["model"],
+            model=claude_model or choice["model"],
         )
     return await run_openai(
         choice["provider"],

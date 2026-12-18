@@ -52,6 +52,7 @@ FULL_SYNC_S = 6 * 3600.0
 KEEP_EMAILS = 10_000
 TEXT_KEPT = 3000
 PREVIEW = 300
+ROW_TEXT = 1500  # the newest reply's text kept on each Inbox row
 INBOX_STATE = Collection("inbox_state", "inbox_state.json", 5000, order="updated")
 FOLLOWUPS = Collection("followups", "followups.json", 5000, order="synced_at")
 SNAPSHOTS = Collection("instantly_emails", "instantly_emails.json", 10, order="synced")
@@ -390,6 +391,8 @@ def build_threads(received: list[dict], manual: list[dict], names: dict[str, str
                 "company": lead.split("@")[-1] if "@" in lead else "",
                 "subject": e["subject"],
                 "preview": preview(e["text"] or e.get("preview") or ""),
+                # The reply itself, line breaks kept, so it reads at once when the conversation opens.
+                "text": (e["text"] or e.get("preview") or "")[:ROW_TEXT],
                 "received_at": e["at"],
                 "campaign_id": e.get("campaign_id"),
                 "campaign": names.get(str(e.get("campaign_id") or ""), "") or None,

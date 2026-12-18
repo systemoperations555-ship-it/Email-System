@@ -171,7 +171,7 @@ const INTENT = {
 };
 
 /** What the Inbox Manager read in this reply and what the Reply Agent did with it. */
-function AgentNote({ t, busy, error, onRun }) {
+function AgentNote({ t, busy, error, hasDraft, onWrite }) {
   const tr = t.triage;
   const d = t.draft;
   const route = !tr ? null
@@ -189,10 +189,10 @@ function AgentNote({ t, busy, error, onRun }) {
           <BotIcon size={14} className="shrink-0 text-accent" /><span className="font-semibold">Agents</span>
           {!tr && <span className="truncate text-sub">· not read yet{" "}</span>}
         </span>
-        <button type="button" className="btn !h-7 !px-2 text-xs" onClick={onRun} disabled={busy}
-          title={tr ? "Read this reply again and write a new draft (uses the AI model)" : "Sort this reply and draft an answer (uses the AI model)"}>
-          <SparklesIcon size={12} className={clsx(busy && "animate-pulse motion-reduce:animate-none")} />
-          {busy ? "Reading…" : tr ? "Run again" : "Ask the agents"}
+        <button type="button" className="btn-primary !h-8 !px-3 text-[13px]" onClick={onWrite} disabled={busy}
+          title="The Reply Agent writes an answer to this conversation in a few seconds and puts it in the reply box (uses the AI model)">
+          <SparklesIcon size={14} className={clsx(busy && "animate-pulse motion-reduce:animate-none")} />
+          {busy ? "Writing…" : hasDraft ? "Rewrite with AI" : "Write with AI"}
         </button>
       </div>
       {tr ? (
@@ -272,7 +272,8 @@ function OutreachInboxPage() {
   const shownCount = thread.id === msg?.id && thread.messages ? thread.messages.length : 0;
   React.useLayoutEffect(() => {
     const box = readRef.current;
-    if (!box || !shownCount) return;
+    if (!box) return;
+    if (!shownCount) { box.scrollTop = 0; return; } // a new conversation starts at its newest reply
     const fromLead = box.querySelectorAll('article[data-dir="in"]');
     const last = fromLead[fromLead.length - 1];
     box.scrollTop = last ? Math.max(0, last.offsetTop - 12) : 0;
@@ -335,20 +336,6 @@ function OutreachInboxPage() {
     }
   };
 
-  const askAgents = async (t) => {
-    setAgentBusy(t.id);
-    setAgentError((x) => ({ ...x, [t.id]: null }));
-    try {
-      const r = await runAgents(t.id, { force: !!t.triage });
-      setLocal((l) => ({ ...l, [t.id]: { ...l[t.id], triage: r.triage, draft: r.draft } }));
-      setDrafts((d) => { const next = { ...d }; delete next[t.id]; return next; }); // show the new draft
-      inbox.reload();
-    } catch (e) {
-      setAgentError((x) => ({ ...x, [t.id]: e.message }));
-    } finally {
-      setAgentBusy(null);
-    }
-  };
   /** "Write with AI": a draft for this conversation now, put straight into the reply box. */
   const writeWithAI = async (t) => {
     setAgentBusy(t.id);
@@ -568,15 +555,24 @@ function OutreachInboxPage() {
                     : thread.id === msg.id && thread.error
                       ? (
                         <React.Fragment>
-                          <Message m={{ direction: "in", at: msg.received_at, subject: msg.subject, text: msg.preview }} leadName={leadName} />
+                          <Message m={{ direction: "in", at: msg.received_at, subject: msg.subject, text: msg.text || msg.preview }} leadName={leadName} />
                           <p className="text-xs text-sub">Couldn't load the rest of the conversation: {thread.error}</p>
                         </React.Fragment>
                       )
-                      : <div className="h-24 animate-pulse rounded-[12px] bg-muted motion-reduce:animate-none" aria-label="Loading conversation" />}
+                      : (
+                        /* The list already holds the newest reply: show it at once, the earlier emails follow. */
+                        <React.Fragment>
+                          <p className="flex items-center gap-1.5 text-xs text-sub" aria-live="polite">
+                            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-sub/60 motion-reduce:animate-none" aria-hidden="true" />
+                            Loading the earlier emails…
+                          </p>
+                          <Message m={{ direction: "in", at: msg.received_at, subject: msg.subject, text: msg.text || msg.preview }} leadName={leadName} />
+                        </React.Fragment>
+                      )}
                 </div>
 
                 <div className="border-t border-line px-5 pb-20 pt-4">{/* pb-20: room under Send for the floating Brain button */}
-                  <AgentNote t={msg} busy={agentBusy === msg.id} error={agentError[msg.id]} onRun={() => askAgents(msg)} />
+                  <AgentNote t={msg} busy={agentBusy === msg.id} error={agentError[msg.id]} hasDraft={!!draft.trim()} onWrite={() => writeWithAI(msg)} />
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                     <div className="text-[13px] font-semibold text-ink">Reply to {leadName}</div>
                     <div className="text-xs text-sub">Sends from {msg.account || "the same account"}, after approval</div>
@@ -596,11 +592,6 @@ function OutreachInboxPage() {
                     </p>
                   )}
                   <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-                    <button type="button" className="btn mr-auto" onClick={() => writeWithAI(msg)} disabled={agentBusy === msg.id}
-                      title="The Reply Agent writes an answer to this conversation now and puts it in the box (uses the AI model)">
-                      <SparklesIcon size={14} className={clsx(agentBusy === msg.id && "animate-pulse motion-reduce:animate-none")} />
-                      {agentBusy === msg.id ? "Writing…" : draft.trim() ? "Rewrite with AI" : "Write with AI"}
-                    </button>
                     <button type="button" className="btn-primary" disabled={!draft.trim() || linkCheck?.blocked || sending === msg.id} onClick={() => send(msg)}>
                       <SendIcon size={14} />{sending === msg.id ? "Sending…" : "Send reply"}
                     </button>
