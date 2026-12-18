@@ -360,6 +360,25 @@ def test_prewrite_fills_every_waiting_conversation_once(model: dict[str, Any]) -
     assert run(ia.prewrite(days=3650))["written"] == 0 and len(model["calls"]) == calls  # nothing again
 
 
+def test_prewrite_never_reads_conversations_from_instantly(
+    model: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reading 100+ conversations from Instantly used up its per-minute allowance and the Inbox could
+    no longer refresh ("Instantly is busy"). Background drafts use the saved copy instead."""
+    rows = {t["id"]: t for t in run(o.inbox())["threads"]}
+
+    async def no_thread(*_: Any, **__: Any) -> Any:
+        raise AssertionError("background drafts must not ask Instantly for the conversation")
+
+    monkeypatch.setattr(o, "thread", no_thread)
+    out = run(ia.prewrite(days=3650))
+    assert out["written"] == len(_waiting()) and not out["errors"]
+    for c in model["calls"]:  # the lead's newest reply is still in front of the agent
+        lead = c["prompt"].split("<", 1)[1].split(">", 1)[0]
+        newest = next(t for t in rows.values() if t["lead"] == lead and t["id"] in out["drafts"])
+        assert (newest.get("text") or newest.get("preview") or "")[:40] in c["prompt"]
+
+
 def test_prewrite_skips_what_needs_no_answer(model: dict[str, Any]) -> None:
     rows = run(o.inbox())["threads"]
     waiting = _waiting()

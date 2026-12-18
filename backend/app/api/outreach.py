@@ -517,6 +517,15 @@ async def _saved_messages(thread_id: str) -> list[dict[str, Any]]:
     return sorted(out, key=lambda m: m["at"])
 
 
+async def saved_thread(thread_id: str) -> list[dict[str, Any]]:
+    """The conversation as already saved here, without asking Instantly: the last full copy, else the
+    lead's replies and ours. For background work, so it never spends Instantly's per-minute allowance."""
+    saved = await THREADS.get(thread_id)
+    if saved and saved.get("messages"):
+        return saved["messages"]
+    return await _saved_messages(thread_id)
+
+
 def _newest_from_inbox(thread_id: str) -> str | None:
     """The conversation's newest email time from the Inbox list this server already holds, so opening a
     conversation doesn't read every saved email again. None when the list isn't held or lacks it."""

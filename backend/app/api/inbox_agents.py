@@ -343,16 +343,20 @@ async def _save(thread_id: str, **fields: Any) -> dict[str, Any]:
     return await outreach.INBOX_STATE.put(row)
 
 
-async def run_thread(thread_id: str, *, force: bool = False, write: bool = False) -> dict[str, Any]:
+async def run_thread(
+    thread_id: str, *, force: bool = False, write: bool = False, offline: bool = False
+) -> dict[str, Any]:
     """Triage the conversation's newest reply, then draft an answer when it is routed to the Reply Agent.
     Work already done for the same reply is reused unless `force`.
 
     `write` is the Inbox's "Write with AI": a draft now, whatever the route, with one model call when the
-    reply hasn't been sorted yet (sorting it can wait for "Sort new replies")."""
+    reply hasn't been sorted yet (sorting it can wait for "Sort new replies").
+
+    `offline` reads the conversation as saved here, never from Instantly (background drafts)."""
     t = await _thread_row(thread_id)
     state = (await outreach.INBOX_STATE.get(thread_id)) or {}
     email_id = t["email_id"]
-    messages = await outreach.thread(thread_id)
+    messages = await (outreach.saved_thread(thread_id) if offline else outreach.thread(thread_id))
     who = t.get("name") or t.get("lead") or "the lead"
     company = f", {t['company']}" if t.get("company") else ""
     context = (
@@ -505,7 +509,9 @@ async def prewrite(
             if stop:
                 return
             try:
-                out = await run_thread(t["id"], write=True)
+                # The saved copy: reading 100+ conversations from Instantly would use up its
+                # per-minute allowance and stop the Inbox from refreshing.
+                out = await run_thread(t["id"], write=True, offline=True)
             except AgentFailed as exc:
                 errors.append(str(exc))
                 stop = stop or exc.fatal  # no model key: every other one would fail the same way
