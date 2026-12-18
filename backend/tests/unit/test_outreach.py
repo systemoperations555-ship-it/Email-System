@@ -142,6 +142,9 @@ def test_to_text_drops_quotes_and_reads_html() -> None:
         ("Re: hi", "Not interested, thanks.", "not_interested"),
         ("Request received", "We have received your request and will get back to you shortly.", "auto_reply"),
         ("Re: hi", "Can we book a call next week?", "meeting_requested"),
+        ("Re: hi", "Happy to jump on a quick call.", "meeting_requested"),
+        ("Re: hi", "Please call us at 800-555-1234 for an appt on delivery.", "other"),
+        ("Re: hi", "Our marketing teams handle this.", "other"),
         ("Re: hi", "Sure, send me more info", "interested"),
         ("Re: hi", "Do you have a website?", "question"),
         ("Re: hi", "We are mainly in Canada at the moment.", "other"),
@@ -483,3 +486,79 @@ async def test_instantly_waits_and_retries_when_rate_limited(monkeypatch: pytest
     assert (
         instantly._retry_after(httpx.Response(429, headers={"retry-after": "soon"})) == 0.0
     )  # capped by MAX_WAIT_S
+
+
+# ---------------------------------------------------------------- one campaign's analysis
+
+
+def test_settings_of_reads_the_schedule() -> None:
+    camp = {
+        "campaign_schedule": {
+            "schedules": [
+                {
+                    "timing": {"from": "09:00", "to": "17:00"},
+                    "days": {"0": False, "1": True, "2": True, "6": False},
+                    "timezone": "America/Detroit",
+                }
+            ]
+        },
+        "email_list": ["a@x.com", "b@x.com"],
+        "daily_limit": 300,
+        "stop_on_reply": True,
+        "open_tracking": False,
+    }
+    s = o.settings_of(camp)
+    assert s["hours"] == "09:00-17:00" and s["days"] == ["Mon", "Tue"] and s["inboxes"] == 2
+    assert s["daily_limit"] == 300 and s["stop_on_reply"] is True and s["open_tracking"] is False
+    empty = o.settings_of({})
+    assert empty["days"] is None and empty["hours"] is None and empty["inboxes"] is None
+
+
+def test_campaign_daily_route(monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]) -> None:
+    seen: list[dict] = []
+
+    async def daily(**kw: Any) -> Any:
+        seen.append(kw)
+        today = NOW.date().isoformat()
+        return [
+            {"date": today, "sent": 40, "unique_replies": 2, "new_leads_contacted": 30},
+            {"date": "1999-01-01"},
+        ]
+
+    monkeypatch.setattr(instantly, "daily_analytics", daily)
+    c = _client(monkeypatch)
+    body = c.get("/api/outreach/campaign/c1/daily").json()
+    assert seen[0]["campaign_id"] == "c1"
+    assert [(d["sent"], d["replies"], d["new_contacted"]) for d in body["days"]] == [(40, 2, 30)]
+    c.get("/api/outreach/campaign/c1/daily")
+    assert len(seen) == 1  # cached
+    assert c.get("/api/outreach/campaign/bad id!/daily").status_code == 422
+
+
+# ---------------------------------------------------------------- the Brain reads the Inbox
+
+
+async def test_brain_reads_sorted_replies_and_follow_ups(
+    monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]
+) -> None:
+    import json
+
+    from app.brain import tools as brain_tools
+
+    monkeypatch.setenv("INSTANTLY_API_KEY", SECRET)
+    get_settings.cache_clear()
+    tools = {t.name: t for t in brain_tools.build_tools()}
+
+    async def run(name: str, args: dict[str, Any]) -> Any:
+        out = await tools[name].handler(args)
+        assert not out.get("is_error"), out
+        return json.loads(out["content"][0]["text"])
+
+    data = await run("inbox_replies", {})
+    assert data["conversations"] == 5 and data["by_category"]["out_of_office"] == 2
+    assert data["by_campaign"]["lookalike 1"]["interested"] == 1
+    waiting = await run("inbox_replies", {"needs_reply": True})
+    assert [r["lead"] for r in waiting["rows"]] == ["t1@acme.com"]  # t3 was answered, t4 said stop
+    await o.sync_followups((await o.inbox())["threads"])
+    fu = await run("follow_ups", {})
+    assert fu["open"] == 2 and {r["status"] for r in fu["rows"]} == {"needs_attention", "scheduled"}

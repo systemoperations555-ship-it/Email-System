@@ -205,9 +205,12 @@ _NO = re.compile(
     r"|not (looking|right now|at this time)|pass on this|not for us|no need",
     re.I,
 )
+# Real meeting phrases: a bare "call" or "teams" also matches phone numbers and "sales teams".
 _MEET = re.compile(
-    r"\b(meeting|call|calendar|calendly|schedule|book a time|demo|zoom|teams|chat (on|this|next)"
-    r"|available (on|at|this|next)|let'?s talk|hop on)\b",
+    r"\b(meeting|meet (up|next|this|on)|calendar|calendly|book a (time|call|slot)|demo|zoom"
+    r"|(a|quick|short|brief|intro|discovery|15[- ]min(ute)?|30[- ]min(ute)?) call"
+    r"|call (next|this|on|tomorrow|later)|jump on|hop on|set up (a|some) time|schedule (a|some|time)"
+    r"|teams (call|meeting|link)|chat (on|this|next)|available (on|at|this|next)|let'?s talk)\b",
     re.I,
 )
 _YES = re.compile(
@@ -819,7 +822,38 @@ def sequence_of(cid: str, name: str, camp: dict[str, Any], steps: Any) -> dict[s
                 }
             )
         break  # Instantly campaigns have one sequence
-    return {"id": cid, "name": name, "status": (camp or {}).get("status"), "steps": out_steps}
+    return {
+        "id": cid,
+        "name": name,
+        "status": (camp or {}).get("status"),
+        "steps": out_steps,
+        "settings": settings_of(camp or {}),
+    }
+
+
+def settings_of(camp: dict[str, Any]) -> dict[str, Any]:
+    """The campaign settings worth showing next to its numbers. Missing fields stay None."""
+    sched = (camp.get("campaign_schedule") or {}).get("schedules") or [{}]
+    first = sched[0] if isinstance(sched[0], dict) else {}
+    timing = first.get("timing") or {}
+    days = first.get("days") or {}
+    names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    accounts = camp.get("email_list")
+    return {
+        "created": camp.get("timestamp_created"),
+        "daily_limit": camp.get("daily_limit"),
+        "inboxes": len(accounts) if isinstance(accounts, list) else None,
+        "stop_on_reply": camp.get("stop_on_reply"),
+        "open_tracking": camp.get("open_tracking"),
+        "link_tracking": camp.get("link_tracking"),
+        "text_only": camp.get("text_only"),
+        "timezone": first.get("timezone"),
+        "hours": f"{timing['from']}-{timing['to']}" if timing.get("from") and timing.get("to") else None,
+        "days": [
+            names[int(k)] for k in sorted(days, key=str) if days.get(k) and str(k).isdigit() and int(k) < 7
+        ]
+        or None,
+    }
 
 
 async def _sequence(cid: str, name: str, sem: asyncio.Semaphore) -> dict[str, Any] | None:
@@ -842,6 +876,27 @@ async def sequences(refresh: bool = False) -> dict[str, Any]:
         return {"fetched_at": time.time(), "campaigns": found, "missing": len(rows) - len(found)}
 
     return await _cached("sequences", refresh, load)
+
+
+DAILY_DAYS = 120
+
+
+@router.get("/campaign/{campaign_id}/daily")
+async def campaign_daily(campaign_id: str, refresh: bool = False) -> dict[str, Any]:
+    """One campaign's numbers per day (the last DAILY_DAYS days), for its analysis page."""
+    _check_thread(campaign_id)  # same safe-id rule as thread ids
+    from app.api.connections import _day_stats  # connections imports this module
+
+    async def load() -> dict[str, Any]:
+        end = datetime.now(UTC).date()
+        start = end - timedelta(days=DAILY_DAYS - 1)
+        raw = await instantly.daily_analytics(
+            start_date=start.isoformat(), end_date=end.isoformat(), campaign_id=campaign_id
+        )
+        days = [d.model_dump() for d in _day_stats(raw, start.isoformat(), end.isoformat())]
+        return {"fetched_at": time.time(), "start": start.isoformat(), "end": end.isoformat(), "days": days}
+
+    return await _cached(f"daily:{campaign_id}", refresh, load)
 
 
 # ---------------------------------------------------------------- Deliverability

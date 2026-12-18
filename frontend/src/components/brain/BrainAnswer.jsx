@@ -7,7 +7,7 @@ import { CheckCircle2 as CheckIcon, CornerDownRight as CornerDownRightIcon, Wren
 import { _Component14 as RefChip } from "../shared.jsx";
 import { ProvBadge } from "../ui.jsx";
 import { ACTION_LABELS, TOOL_LABELS } from "../../lib/brain.js";
-import { ProposalList } from "./BrainDock.jsx";
+import { ChatText, ProposalList } from "./BrainDock.jsx";
 
 export const SUGGESTIONS = [
   "How is cold email doing?",
@@ -38,7 +38,8 @@ export function BrainAnswer({ answer, onAsk, compact = false }) {
   return (
     <div className="space-y-3 min-w-0">
       <h3 className="text-[15px] font-semibold text-ink leading-snug">{answer.title}</h3>
-      {answer.blocks.map((block, i) =>
+      {/* A model's answer is markdown (bold, lists, headings, links): render it like the Brain panel does. */}
+      {answer.raw ? <ChatText text={answer.raw} /> : answer.blocks.map((block, i) =>
         block.type === "p" ? (
           <p className="text-[14px] leading-relaxed text-ink" key={i}>{block.text}</p>
         ) : block.type === "metrics" ? (

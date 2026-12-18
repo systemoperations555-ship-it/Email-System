@@ -137,6 +137,8 @@ export const TOOL_LABELS = {
   slack_read: "Slack",
   propose_action: "Proposed an action",
   list_approvals: "Approvals",
+  inbox_replies: "Inbox replies",
+  follow_ups: "Follow-ups",
 };
 
 export const ACTION_LABELS = {

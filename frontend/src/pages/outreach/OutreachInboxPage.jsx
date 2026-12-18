@@ -154,7 +154,7 @@ function OutreachInboxPage() {
   const filter = FILTERS.some((f) => f.key === searchParams.get("filter")) ? searchParams.get("filter") : "needs_reply";
   const setFilter = (key) => setSearchParams(key === "needs_reply" ? {} : { filter: key }, { replace: true });
   const [query, setQuery] = React.useState("");
-  const [campaign, setCampaign] = React.useState("");
+  const [campaign, setCampaign] = React.useState(() => searchParams.get("campaign") || ""); // a campaign analysis links here with ?campaign=
   const [selectedId, setSelectedId] = React.useState(null);
   const [local, setLocal] = React.useState({}); // changes made here, shown before the next reload
   const [thread, setThread] = React.useState({ id: null, messages: null, error: null });
@@ -379,8 +379,10 @@ function OutreachInboxPage() {
           <section aria-label="Conversation" className="flex min-h-0 min-w-0 flex-col">
             {!msg ? (
               <div className="flex flex-1 items-center justify-center p-8">
-                <EmptyState icon={MailIcon} title={inbox.state === "loading" ? "Reading Instantly…" : "Select a conversation"}>
-                  Pick a conversation to read the whole thread and answer it.
+                <EmptyState icon={MailIcon} title={inbox.state === "loading" ? "Reading every reply from Instantly…" : "Select a conversation"}>
+                  {inbox.state === "loading"
+                    ? "This can take up to half a minute when there are new replies. The list fills in by itself."
+                    : "Pick a conversation to read the whole thread and answer it."}
                 </EmptyState>
               </div>
             ) : (

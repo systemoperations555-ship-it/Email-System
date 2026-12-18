@@ -291,3 +291,22 @@ def test_numbers_still_show_when_replies_fail(
     assert r.status_code == 200
     assert r.json()["replies"] == [] and "403" in r.json()["replies_error"]
     assert r.json()["campaigns"]
+
+
+def test_contacted_means_people_not_emails() -> None:
+    """Instantly's contacted_count equals emails sent; reply rates need people (new_leads_contacted_count)."""
+    from app.api import connections as conn
+
+    row = {
+        "campaign_id": "c1",
+        "campaign_name": "Apollo",
+        "leads_count": 2965,
+        "contacted_count": 10900,
+        "emails_sent_count": 10900,
+        "new_leads_contacted_count": 2960,
+        "completed_count": 2539,
+    }
+    (c,) = conn._campaign_stats([], [row])
+    assert (c.contacted, c.sent, c.completed) == (2960, 10900, 2539)
+    (old,) = conn._campaign_stats([], [{"campaign_id": "c2", "contacted_count": 50}])
+    assert old.contacted == 50  # older rows without the people count still work

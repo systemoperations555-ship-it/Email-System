@@ -58,7 +58,8 @@ class CampaignStats(BaseModel):
     name: str
     status: str
     leads: int = 0
-    contacted: int = 0
+    contacted: int = 0  # people contacted
+    completed: int = 0  # people who got every step
     sent: int = 0
     replies: int = 0
     auto_replies: int = 0
@@ -184,7 +185,9 @@ def _campaign_stats(listed: list[Campaign], analytics: Any) -> list[CampaignStat
         out[cid] = base.model_copy(
             update={
                 "leads": _n(r.get("leads_count")),
-                "contacted": _n(r.get("contacted_count")),
+                # contacted_count counts emails; new_leads_contacted_count is people (what reply rates use)
+                "contacted": _n(r.get("new_leads_contacted_count", r.get("contacted_count"))),
+                "completed": _n(r.get("completed_count")),
                 "sent": _n(r.get("emails_sent_count")),
                 "replies": _n(r.get("reply_count_unique", r.get("reply_count"))),
                 "auto_replies": _n(r.get("reply_count_automatic_unique", r.get("reply_count_automatic"))),

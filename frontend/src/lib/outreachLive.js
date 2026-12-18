@@ -14,22 +14,23 @@ export const POLL_MS = 120000;
 export function useLive(path, { poll = POLL_MS } = {}) {
   const [s, setS] = React.useState({ data: null, state: "loading", error: null, busy: false });
   const alive = React.useRef(true);
-  const inFlight = React.useRef(false);
+  const inFlight = React.useRef(null); // the path being loaded, so a new path is never blocked or overwritten
 
   const load = React.useCallback(
     async (refresh = false) => {
-      if (!path || inFlight.current) return;
-      inFlight.current = true;
+      if (!path || inFlight.current === path) return;
+      inFlight.current = path;
+      const current = () => alive.current && inFlight.current === path;
       setS((x) => ({ ...x, busy: true }));
       const sep = path.includes("?") ? "&" : "?";
       try {
         const data = await call(refresh ? `${path}${sep}refresh=true` : path);
-        if (alive.current) setS({ data, state: "live", error: null, busy: false });
+        if (current()) setS({ data, state: "live", error: null, busy: false });
       } catch (e) {
         // Keep what is on screen; say why it could not be refreshed.
-        if (alive.current) setS((x) => ({ ...x, state: x.data ? "live" : "offline", error: e.message, busy: false }));
+        if (current()) setS((x) => ({ ...x, state: x.data ? "live" : "offline", error: e.message, busy: false }));
       } finally {
-        inFlight.current = false;
+        if (inFlight.current === path) inFlight.current = null;
       }
     },
     [path]
@@ -58,6 +59,8 @@ const enc = encodeURIComponent;
 export const useInbox = () => useLive("/api/outreach/inbox");
 export const useSequences = () => useLive("/api/outreach/sequences", { poll: 0 });
 export const useAccounts = () => useLive("/api/outreach/accounts", { poll: 0 });
+/** One campaign's numbers per day. Pass a falsy id to load nothing. */
+export const useCampaignDaily = (id) => useLive(id ? `/api/outreach/campaign/${enc(id)}/daily` : null, { poll: 0 });
 
 export const loadThread = (id) => call(`/api/outreach/inbox/thread/${enc(id)}`);
 export const setThreadState = (id, patch) => call(`/api/outreach/inbox/state/${enc(id)}`, { method: "PUT", body: patch });

@@ -95,6 +95,88 @@ def _integrations() -> dict[str, Any]:
 
 Handler = Callable[[dict[str, Any]], Awaitable[Any]]
 
+WAITING = ("interested", "meeting_requested", "question", "other")
+
+
+async def _inbox_summary(a: dict[str, Any]) -> dict[str, Any]:
+    """The Inbox's sorted replies for the Brain: counts, plus the conversations that match the filters."""
+    from fastapi import HTTPException
+
+    from app.api import outreach  # imported here: outreach imports the approvals module this one uses
+
+    try:
+        data = await outreach.inbox()
+    except HTTPException as exc:
+        raise ConnectorError(str(exc.detail)) from exc
+    threads = data["threads"]
+    by_category: dict[str, int] = {}
+    by_campaign: dict[str, dict[str, int]] = {}
+    for t in threads:
+        cat = t.get("category") or "other"
+        by_category[cat] = by_category.get(cat, 0) + 1
+        camp = by_campaign.setdefault(t.get("campaign") or "(no campaign)", {})
+        camp[cat] = camp.get(cat, 0) + 1
+    cat_f, camp_f = a.get("category"), str(a.get("campaign") or "").lower()
+    rows = [
+        t
+        for t in threads
+        if (not cat_f or t.get("category") == cat_f)
+        and (not camp_f or camp_f in str(t.get("campaign") or "").lower())
+        and (
+            not a.get("needs_reply")
+            or (
+                not t.get("archived")
+                and not t.get("done")
+                and not t.get("answered")
+                and t.get("category") in WAITING
+            )
+        )
+    ]
+    keep = (
+        "name",
+        "lead",
+        "company",
+        "campaign",
+        "category",
+        "received_at",
+        "subject",
+        "preview",
+        "answered",
+    )
+    return {
+        "conversations": len(threads),
+        "by_category": by_category,
+        "by_campaign": by_campaign,
+        "matching": len(rows),
+        "rows": [{k: t.get(k) for k in keep} for t in rows[: a.get("limit", 25)]],
+    }
+
+
+async def _follow_up_list(a: dict[str, Any]) -> dict[str, Any]:
+    from app.api import outreach
+
+    rows = await outreach.FOLLOWUPS.list()
+    status = a.get("status")
+    rows = [r for r in rows if (r.get("status") == status if status else r.get("status") != "completed")]
+    rows.sort(key=lambda r: str(r.get("nextAt") or "9999"))
+    keep = (
+        "lead",
+        "email",
+        "company",
+        "campaign",
+        "status",
+        "priority",
+        "action",
+        "reason",
+        "nextAt",
+        "lastInteraction",
+        "lastInteractionAt",
+    )
+    return {
+        "open" if not status else status: len(rows),
+        "rows": [{k: r.get(k) for k in keep} for r in rows[: a.get("limit", 25)]],
+    }
+
 
 def _guard(fn: Handler) -> Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]:
     async def run(args: dict[str, Any]) -> dict[str, Any]:
@@ -228,6 +310,28 @@ def build_tools(admin: bool = False, proposals: list[dict[str, Any]] | None = No
     )
     async def _leads(a: dict[str, Any]) -> Any:
         return await instantly.list_leads(a.get("search"), a.get("campaign_id"), a.get("limit", 20))
+
+    @add(
+        "inbox_replies",
+        "Every lead reply from Instantly, sorted into categories (interested, meeting_requested, question, "
+        "not_interested, wrong_person, out_of_office, auto_reply, other) the way the Inbox shows "
+        "them. Returns counts per category and per campaign, and the matching conversations (newest first). "
+        "Filter by "
+        "category, campaign (name contains), needs_reply (a person wrote and nobody answered yet) and limit.",
+        _schema({"category": STR, "campaign": STR, "needs_reply": BOOL, "limit": INT}),
+    )
+    async def _inbox_replies(a: dict[str, Any]) -> Any:
+        return await _inbox_summary(a)
+
+    @add(
+        "follow_ups",
+        "The team's follow-up list (filled from the Inbox): who to answer or chase, why, and when. "
+        "Open ones by default, soonest first; status is one of"
+        " needs_attention, pending, scheduled or completed.",
+        _schema({"status": STR, "limit": INT}),
+    )
+    async def _follow_ups(a: dict[str, Any]) -> Any:
+        return await _follow_up_list(a)
 
     @add("luma_events", "Upcoming and past Luma events.", _schema({"limit": INT}))
     async def _events(a: dict[str, Any]) -> Any:

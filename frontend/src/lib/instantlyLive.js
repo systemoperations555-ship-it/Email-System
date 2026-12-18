@@ -39,6 +39,7 @@ export function toCampaign(c) {
     status: String(c.status || "Unknown"),
     leads: n(c.leads),
     contacted: n(c.contacted),
+    completed: n(c.completed),
     sent: n(c.sent),
     replies: n(c.replies),
     autoReplies: n(c.auto_replies),
