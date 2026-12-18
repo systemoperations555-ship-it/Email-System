@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import { BrainOrb } from "../fx.jsx";
 import { BrandLogo } from "../BrandLogo.jsx";
-import { applySetupChange, askBrain, providerIntegration, useAiStatus } from "../../lib/ai.js";
+import { applySetupChange, askBrain, providerIntegration, refreshAiStatus, useAiStatus } from "../../lib/ai.js";
 import { refreshAgents } from "../../lib/agentSetup.js";
 import { useAuth } from "../AuthGate.jsx";
 
@@ -42,7 +42,7 @@ const readChat = (key) => {
     const rows = JSON.parse(localStorage.getItem(key) ?? "[]");
     if (!Array.isArray(rows)) return [];
     return rows
-      .filter((m) => m && (m.role === "user" || m.role === "brain") && typeof m.text === "string")
+      .filter((m) => m && (m.role === "user" || (m.role === "brain" && !m.error)) && typeof m.text === "string")
       /* A change still "applying" when the page closed may not have gone through: offer Approve again. */
       .map((m) => (m.proposals ? { ...m, proposals: m.proposals.map((p) => (p.state === "applying" ? { ...p, state: "pending" } : p)) } : m));
   } catch { return []; }
@@ -91,7 +91,7 @@ export function BrainDockProvider({ children }) {
   /* Keep the chat (not the one-off confirmation cards, which hold functions) across reloads. */
   React.useEffect(() => {
     try {
-      const keep = messages.filter((m) => m.role === "user" || m.role === "brain").slice(-MAX_SAVED);
+      const keep = messages.filter((m) => m.role === "user" || (m.role === "brain" && !m.error)).slice(-MAX_SAVED); // errors are for now only
       if (loadedKey === storeKey) localStorage.setItem(storeKey, JSON.stringify(keep));
     } catch { /* not remembered */ }
   }, [messages, storeKey, loadedKey]);
@@ -130,25 +130,22 @@ export function BrainDockProvider({ children }) {
     setMessages((m) => [...m, { role: "user", text, about: activeFocus?.label ?? null }]);
     setBusy(true);
     let reply;
-    if (ai.state === "ready") {
-      try {
-        const r = await askBrain(text, history.length > 0, context(), history);
-        reply = {
-          role: "brain", text: r.text, model: r.model, tools: r.tools ?? [], queued: (r.actions ?? []).length,
-          /* Setup changes wait here for the admin's Approve; nothing has changed yet. */
-          proposals: (r.proposals ?? []).map((p) => ({ ...p, state: "pending" })),
-        };
-      } catch (e) {
-        reply = { role: "brain", error: true, text: e.message };
-      }
-    } else {
-      const facts = activeFocus?.facts?.length ? `\n\nHere's what the page shows about ${activeFocus.label}:\n${activeFocus.facts.map((f) => `- ${f}`).join("\n")}` : "";
+    /* Always ask the server: it knows whether the model is connected. The status line above can still be
+       loading, or have missed the server once while it started, and must never stop a question. */
+    try {
+      const r = await askBrain(text, history.length > 0, context(), history);
       reply = {
-        role: "brain", error: true,
-        text: ai.state === "offline"
-          ? `The backend isn't answering right now, so the Brain can't reply.${facts}`
-          : `${ai.providerName ?? "The Brain's model"} isn't connected yet. Add its key on the Integrations page, or pick a connected model for the Brain in Agent Setup.${facts}`,
-        link: ai.state === "unconfigured" ? { to: `/settings/integrations?focus=${providerIntegration(ai)}`, label: `Connect ${ai.providerName ?? "a model"}` } : null,
+        role: "brain", text: r.text, model: r.model, tools: r.tools ?? [], queued: (r.actions ?? []).length,
+        /* Setup changes wait here for the admin's Approve; nothing has changed yet. */
+        proposals: (r.proposals ?? []).map((p) => ({ ...p, state: "pending" })),
+      };
+      if (ai.state !== "ready") refreshAiStatus(); // it answered, so the status line was wrong: check again
+    } catch (e) {
+      const facts = activeFocus?.facts?.length ? `\n\nHere's what the page shows about ${activeFocus.label}:\n${activeFocus.facts.map((f) => `- ${f}`).join("\n")}` : "";
+      const notConnected = /not connected/i.test(e.message);
+      reply = {
+        role: "brain", error: true, text: `${e.message}${facts}`,
+        link: notConnected ? { to: `/settings/integrations?focus=${providerIntegration(ai)}`, label: `Connect ${ai.providerName ?? "a model"}` } : null,
       };
     }
     setMessages((m) => [...m, reply]);

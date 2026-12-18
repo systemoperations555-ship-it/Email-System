@@ -5,7 +5,7 @@ import { BrainAnswer, SUGGESTIONS, claudeAnswer } from "../../components/brain/B
 import { PageHeader } from "../../components/ui.jsx";
 import { AskField, BrainOrb, NeedChips, greeting } from "../../components/fx.jsx";
 import { Pg, _D } from "../../lib/core.js";
-import { aiStatusHint, askBrain, useAiStatus } from "../../lib/ai.js";
+import { aiStatusHint, askBrain, refreshAiStatus, useAiStatus } from "../../lib/ai.js";
 import { ago, useShared } from "../../lib/brain.js";
 import { CONVERSATIONS } from "../outreach/OutreachInboxPage.jsx";
 import { awaitingApproval } from "../home/HomePage.jsx";
@@ -38,18 +38,13 @@ function BrainPage() {
     setMessages((m) => [...m, { role: "user", text }]);
     setThinking(true);
     setDraft("");
-    const local = () => _D(text);
     let answer;
-    if (ai.state === "ready") {
-      try {
-        answer = claudeAnswer(await askBrain(text, followUp, null, history));
-      } catch (e) {
-        const fallback = local();
-        answer = { ...fallback, title: `${ai.providerName ?? "The Brain"} could not answer`, blocks: [{ type: "p", text: e.message }] };
-      }
-    } else {
-      await new Promise((r) => setTimeout(r, 450));
-      answer = local();
+    // Always ask the server, even while the status check is still loading (a ?q= link asks at once).
+    try {
+      answer = claudeAnswer(await askBrain(text, followUp, null, history));
+      if (ai.state !== "ready") refreshAiStatus();
+    } catch (e) {
+      answer = { ..._D(text), title: `${ai.providerName ?? "The Brain"} could not answer`, blocks: [{ type: "p", text: e.message }] };
     }
     setMessages((m) => [...m, { role: "brain", answer }]);
     setThinking(false);

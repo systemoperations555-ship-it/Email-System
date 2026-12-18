@@ -21,6 +21,9 @@ async function post(path, body) {
   return data;
 }
 
+/** Check the model connection again (every status line on screen updates). */
+export const refreshAiStatus = () => window.dispatchEvent(new Event("fnf:ai-status-refresh"));
+
 /** { state: "loading" | "offline" | "unconfigured" | "ready", model?, provider?, providerName? }. Reloads when agents change. */
 export function useAiStatus() {
   const [status, setStatus] = React.useState({ state: "loading", providerName: "Claude" });
@@ -29,18 +32,30 @@ export function useAiStatus() {
     const bump = () => setVersion((v) => v + 1);
     window.addEventListener("fnf:agents-refresh", bump);
     window.addEventListener("fnf:integrations-refresh", bump);
-    return () => { window.removeEventListener("fnf:agents-refresh", bump); window.removeEventListener("fnf:integrations-refresh", bump); };
+    window.addEventListener("fnf:ai-status-refresh", bump);
+    return () => {
+      window.removeEventListener("fnf:agents-refresh", bump);
+      window.removeEventListener("fnf:integrations-refresh", bump);
+      window.removeEventListener("fnf:ai-status-refresh", bump);
+    };
   }, []);
   React.useEffect(() => {
     let live = true;
-    fetch(`${BASE}/api/ai/status`)
+    let timer = null;
+    // A server that is just starting can miss the first check: try up to 3 times before saying it's offline.
+    const check = (tries) => fetch(`${BASE}/api/ai/status`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((s) => live && setStatus({
         state: s.configured ? "ready" : "unconfigured", model: s.model,
         provider: s.provider ?? "anthropic", providerName: s.provider_name ?? "Claude",
       }))
-      .catch(() => live && setStatus({ state: "offline", providerName: "Claude" }));
-    return () => { live = false; };
+      .catch(() => {
+        if (!live) return;
+        if (tries > 1) timer = setTimeout(() => check(tries - 1), 2000);
+        else setStatus({ state: "offline", providerName: "Claude" });
+      });
+    check(3);
+    return () => { live = false; clearTimeout(timer); };
   }, [version]);
   return status;
 }
