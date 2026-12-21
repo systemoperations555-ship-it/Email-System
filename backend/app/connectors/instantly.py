@@ -22,7 +22,9 @@ def _retry_after(r: httpx.Response) -> float:
     return min(max(wait, 1.0), MAX_WAIT_S)
 
 
-async def _request(method: str, path: str, *, params: dict | None = None, json: Any = None) -> Any:
+async def _request(
+    method: str, path: str, *, params: dict | None = None, json: Any = None, retries: int = RETRIES_429
+) -> Any:
     s = get_settings()
     if s.INSTANTLY_API_KEY is None:
         raise ConnectorError("Instantly is not connected: add INSTANTLY_API_KEY on the Integrations page.")
@@ -30,9 +32,9 @@ async def _request(method: str, path: str, *, params: dict | None = None, json: 
     clean = {k: v for k, v in (params or {}).items() if v not in (None, "")}
     try:
         async with httpx.AsyncClient(base_url=s.INSTANTLY_BASE_URL, timeout=s.HTTP_TIMEOUT_SECONDS) as c:
-            for attempt in range(RETRIES_429 + 1):
+            for attempt in range(retries + 1):
                 r = await c.request(method, path, params=clean, json=json, headers=headers)
-                if r.status_code != 429 or attempt == RETRIES_429:
+                if r.status_code != 429 or attempt == retries:
                     break
                 # Some endpoints are rate limited (the email list: 20 a minute): wait as asked, then retry.
                 await asyncio.sleep(_retry_after(r))
@@ -100,11 +102,11 @@ async def activate_campaign(campaign_id: str) -> Any:
     return await _request("POST", f"/campaigns/{path_id(campaign_id)}/activate")
 
 
-async def email_page(params: dict[str, Any]) -> Any:
-    """One page of the Unibox (GET /emails) with any of its filters: email_type, search, campaign_id, ..."""
-    return await _request(
-        "GET", "/emails", params={**params, "limit": min(int(params.get("limit") or 100), 100)}
-    )
+async def email_page(params: dict[str, Any], *, retries: int = RETRIES_429) -> Any:
+    """One page of the Unibox (GET /emails) with any of its filters: email_type, search, campaign_id, ...
+    `retries`: how many times to wait out a 429 (0 when the caller has a saved copy to show instead)."""
+    limit = min(int(params.get("limit") or 100), 100)
+    return await _request("GET", "/emails", params={**params, "limit": limit}, retries=retries)
 
 
 async def get_email(email_id: str) -> Any:
@@ -139,7 +141,7 @@ async def delete_webhook(webhook_id: str) -> Any:
 async def reply_to_email(sending_account: str, reply_to_uuid: str, subject: str, body: str) -> Any:
     if not get_settings().OUTBOUND_SEND_ENABLED:
         raise ConnectorError(
-            "Sending is switched off (OUTBOUND_SEND_ENABLED=false in backend/.env). Nothing was sent."
+            "Sending is switched off on the server (OUTBOUND_SEND_ENABLED is false). Nothing was sent."
         )
     payload = {
         "eh": sending_account,

@@ -223,7 +223,7 @@ async def _api(service: str, method: str, url: str, *, params: dict | None = Non
 def _require_sending() -> None:
     if not get_settings().OUTBOUND_SEND_ENABLED:
         raise ConnectorError(
-            "Sending is switched off (OUTBOUND_SEND_ENABLED=false in backend/.env). Nothing was sent."
+            "Sending is switched off on the server (OUTBOUND_SEND_ENABLED is false). Nothing was sent."
         )
 
 

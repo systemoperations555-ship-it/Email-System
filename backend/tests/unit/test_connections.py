@@ -165,7 +165,7 @@ def overview(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         calls["analytics"] += 1
         return ANALYTICS
 
-    async def emails(params: dict[str, Any]) -> Any:
+    async def emails(params: dict[str, Any], **_: Any) -> Any:
         calls["emails"] = params
         return {"items": EMAILS if params.get("email_type") == "received" else []}
 
@@ -314,7 +314,7 @@ def test_overview_includes_newest_replies(monkeypatch: pytest.MonkeyPatch, overv
 def test_numbers_still_show_when_replies_fail(
     monkeypatch: pytest.MonkeyPatch, overview: dict[str, Any]
 ) -> None:
-    async def broken(_params: dict[str, Any]) -> Any:
+    async def broken(_params: dict[str, Any], **_: Any) -> Any:
         raise ConnectorError("Instantly answered 403: no access to emails")
 
     monkeypatch.setattr(instantly, "email_page", broken)
@@ -341,3 +341,35 @@ def test_contacted_means_people_not_emails() -> None:
     assert (c.contacted, c.sent, c.completed) == (2960, 10900, 2539)
     (old,) = conn._campaign_stats([], [{"campaign_id": "c2", "contacted_count": 50}])
     assert old.contacted == 50  # older rows without the people count still work
+
+
+def test_a_new_server_instance_answers_from_the_saved_overview(
+    monkeypatch: pytest.MonkeyPatch, overview: dict[str, Any]
+) -> None:
+    from app.api import connections
+
+    c = _client(monkeypatch, INSTANTLY_API_KEY=SECRET)
+    first = c.get("/api/connections/instantly/overview").json()
+    connections._overview_cache.clear()  # another serverless copy: nothing in its memory
+    again = c.get("/api/connections/instantly/overview").json()
+    assert overview["analytics"] == 1  # Instantly was asked once
+    assert again["campaigns"] == first["campaigns"] and again["stale"] is False
+
+
+def test_a_busy_instantly_shows_the_last_overview_instead_of_an_error(
+    monkeypatch: pytest.MonkeyPatch, overview: dict[str, Any]
+) -> None:
+    from app.api import connections
+
+    c = _client(monkeypatch, INSTANTLY_API_KEY=SECRET)
+    first = c.get("/api/connections/instantly/overview").json()
+
+    async def busy(**_: Any) -> Any:
+        raise ConnectorError("Instantly is busy (too many requests this minute). Try again in a minute.")
+
+    monkeypatch.setattr(instantly, "campaign_analytics", busy)
+    connections._overview_cache.clear()
+    r = c.get("/api/connections/instantly/overview?refresh=true")
+    assert r.status_code == 200
+    assert r.json()["stale"] is True and "busy" in r.json()["error"]
+    assert r.json()["campaigns"] == first["campaigns"]

@@ -64,8 +64,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Fake Instantly: pages of received and manual emails, a thread search, campaigns and mark-read."""
     state: dict[str, Any] = {"received": list(RECEIVED), "manual": list(MANUAL), "calls": [], "fail": None}
 
-    async def email_page(params: dict[str, Any]) -> Any:
-        state["calls"].append(dict(params))
+    async def email_page(params: dict[str, Any], retries: int = 2) -> Any:
+        state["calls"].append({**params, "retries": retries})
         if state["fail"]:
             raise ConnectorError(state["fail"])
         if str(params.get("search", "")).startswith("thread:"):
@@ -224,7 +224,29 @@ def test_inbox_lists_every_conversation(monkeypatch: pytest.MonkeyPatch, fake: d
 def test_inbox_reports_instantly_errors(monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]) -> None:
     fake["fail"] = "Instantly is busy (too many requests this minute). Try again in a minute."
     r = _client(monkeypatch).get("/api/outreach/inbox")
-    assert r.status_code == 502 and "busy" in r.json()["detail"]
+    assert r.status_code == 502 and "busy" in r.json()["detail"]  # nothing saved yet to show instead
+
+
+def test_a_busy_instantly_shows_the_saved_inbox_at_once(
+    monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]
+) -> None:
+    c = _client(monkeypatch)
+    first = c.get("/api/outreach/inbox").json()
+    fake["fail"] = "Instantly is busy (too many requests this minute). Try again in a minute."
+    fake["calls"].clear()
+    o.forget()
+    monkeypatch.setattr(o, "_names", (0.0, {}))  # a new server instance
+    r = c.get("/api/outreach/inbox?refresh=true")
+    assert r.status_code == 200
+    assert [t["id"] for t in r.json()["threads"]] == [t["id"] for t in first["threads"]]
+    assert {t["campaign"] for t in r.json()["threads"]} == {t["campaign"] for t in first["threads"]}
+    # Answered from the saved copy without waiting out Instantly's per-minute limit.
+    assert fake["calls"] and all(call["retries"] == 0 for call in fake["calls"])
+    # ...and the next reads within MIN_SYNC_S don't ask Instantly again.
+    fake["calls"].clear()
+    o.forget()
+    assert c.get("/api/outreach/inbox").status_code == 200
+    assert fake["calls"] == []
 
 
 def test_team_labels_are_shared_and_validated(monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]) -> None:
@@ -321,9 +343,14 @@ def test_reply_is_sent_at_once_by_an_approver(monkeypatch: pytest.MonkeyPatch, f
         return {"id": "out1"}
 
     monkeypatch.setattr(instantly, "reply_to_email", reply_to_email)
-    r = _client(monkeypatch, send=True).post(
-        "/api/outreach/inbox/reply", json={"email_id": "r3", "body": "Tuesday works."}
-    )
+    c = _client(monkeypatch, send=True)
+    c.get("/api/outreach/inbox")  # the received emails are saved
+
+    async def no_lookup(_id: str) -> Any:
+        raise AssertionError("Send read the email from Instantly although a saved copy exists")
+
+    monkeypatch.setattr(instantly, "get_email", no_lookup)
+    r = c.post("/api/outreach/inbox/reply", json={"email_id": "r3", "body": "Tuesday works."})
     assert r.json()["status"] == "done", r.json()
     assert sent == [
         {

@@ -48,6 +48,7 @@ router = APIRouter(prefix="/api/outreach", tags=["outreach"])
 CACHE_S = 60.0
 MAX_PAGES = {"received": 60, "manual": 30}  # 100 emails a page
 MIN_SYNC_S = 45.0  # at most one Instantly check per kind this often
+NAMES_S = 300.0  # campaign names are read from Instantly at most this often
 FULL_SYNC_S = 6 * 3600.0
 KEEP_EMAILS = 10_000
 TEXT_KEPT = 3000
@@ -280,20 +281,40 @@ _names: tuple[float, dict[str, str]] = (0.0, {})
 
 
 async def _campaign_names() -> dict[str, str]:
+    """Campaign id -> name. Saved for every server instance, so a new instance doesn't ask Instantly, and the
+    Inbox still loads (with the last names) when Instantly is busy."""
     global _names
-    if _names[1] and time.monotonic() - _names[0] < 300:
+    if _names[1] and time.monotonic() - _names[0] < NAMES_S:
         return _names[1]
+    try:
+        saved = await SNAPSHOTS.get("names") or {}
+    except StoreError:
+        saved = {}
+    if saved.get("names") and time.time() - float(saved.get("synced") or 0) < NAMES_S:
+        _names = (time.monotonic(), saved["names"])
+        return saved["names"]
     names: dict[str, str] = {}
     cursor = None
-    for _ in range(10):
-        page = await instantly.list_campaigns(limit=100, starting_after=cursor)
-        for c in (page or {}).get("items") or []:
-            if c.get("id"):
-                names[str(c["id"])] = str(c.get("name") or "")
-        cursor = (page or {}).get("next_starting_after")
-        if not cursor:
-            break
+    try:
+        for _ in range(10):
+            page = await instantly.list_campaigns(limit=100, starting_after=cursor)
+            for c in (page or {}).get("items") or []:
+                if c.get("id"):
+                    names[str(c["id"])] = str(c.get("name") or "")
+            cursor = (page or {}).get("next_starting_after")
+            if not cursor:
+                break
+    except ConnectorError as exc:
+        old = _names[1] or saved.get("names")
+        if old is None:
+            raise
+        log.warning("campaign_names_skipped", error=str(exc)[:200])
+        return old
     _names = (time.monotonic(), names)
+    try:
+        await SNAPSHOTS.put({"id": "names", "names": names, "synced": time.time()})
+    except StoreError:
+        pass
     return names
 
 
@@ -346,16 +367,32 @@ async def synced(kind: str, *, force: bool = False) -> list[dict[str, Any]]:
     fresh: list[dict[str, Any]] = []
     cursor = None
     pages = MAX_PAGES[kind]
-    for _ in range(pages):
-        page = await instantly.email_page({"email_type": kind, "limit": 100, "starting_after": cursor})
-        items = [
-            i for i in (page.get("items") if isinstance(page, dict) else None) or [] if isinstance(i, dict)
-        ]
-        new = [i for i in items if full or str(i.get("id") or "") not in known]
-        fresh += [compact(i) for i in new]
-        cursor = page.get("next_starting_after") if isinstance(page, dict) else None
-        if not items or not cursor or (not full and len(new) < len(items)):
-            break
+    try:
+        for _ in range(pages):
+            # With a saved copy to show, a busy Instantly (429) is answered at once instead of waited out.
+            page = await instantly.email_page(
+                {"email_type": kind, "limit": 100, "starting_after": cursor},
+                retries=0 if snap["emails"] else instantly.RETRIES_429,
+            )
+            listed = page.get("items") if isinstance(page, dict) else None
+            items = [i for i in listed or [] if isinstance(i, dict)]
+            new = [i for i in items if full or str(i.get("id") or "") not in known]
+            fresh += [compact(i) for i in new]
+            cursor = page.get("next_starting_after") if isinstance(page, dict) else None
+            if not items or not cursor or (not full and len(new) < len(items)):
+                break
+    except ConnectorError as exc:
+        if not snap["emails"]:
+            raise
+        # Instantly busy or unreachable: show the saved emails, and let every server instance wait
+        # MIN_SYNC_S before asking again (new emails are still picked up then: they're found by id).
+        log.warning("instantly_sync_skipped", kind=kind, error=str(exc)[:200])
+        snap["synced"] = now
+        try:
+            await SNAPSHOTS.put(snap)
+        except StoreError:
+            pass
+        return snap["emails"]
     if full:
         emails = fresh
         snap["full_at"] = now
@@ -636,17 +673,31 @@ class ReplyIn(BaseModel):
     body: str = Field(min_length=1, max_length=5000)
 
 
+async def _received_email(email_id: str) -> dict[str, Any]:
+    """The lead's email being answered: from the saved received emails (no Instantly round trip, so Send is
+    quick), else read from Instantly. Only an email a lead sent can be answered."""
+    try:
+        saved = await SNAPSHOTS.get("received") or {}
+    except StoreError:
+        saved = {}
+    e = next((x for x in saved.get("emails") or [] if x.get("id") == email_id), None)
+    if e and e.get("account") and e.get("from_email"):
+        return {"subject": e.get("subject"), "eaccount": e["account"], "from_address_email": e["from_email"]}
+    try:
+        email = await instantly.get_email(email_id)
+    except ConnectorError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    if not isinstance(email, dict) or email.get("ue_type") != UE_RECEIVED:
+        raise HTTPException(422, "Only an email a lead sent can be answered.")
+    return email
+
+
 @router.post("/inbox/reply")
 async def reply(body: ReplyIn, user: Annotated[User, Depends(current_user)]) -> dict[str, Any]:
     blank = UNFILLED.search(body.body)
     if blank:
         raise HTTPException(422, f"Fill in {blank.group(0)} before sending.")
-    try:
-        email = await instantly.get_email(body.email_id)
-    except ConnectorError as exc:
-        raise HTTPException(502, str(exc)) from exc
-    if not isinstance(email, dict) or email.get("ue_type") != UE_RECEIVED:
-        raise HTTPException(422, "Only an email a lead sent can be answered.")
+    email = await _received_email(body.email_id)
     subject = str(email.get("subject") or "").strip() or "(no subject)"
     if not subject.lower().startswith("re:"):
         subject = f"Re: {subject}"

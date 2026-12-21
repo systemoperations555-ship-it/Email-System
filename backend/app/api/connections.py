@@ -27,9 +27,11 @@ from pydantic import BaseModel
 from app.ai import providers
 from app.api import outreach
 from app.connectors import ConnectorError, instantly
+from app.logging import get_logger
 from app.settings import get_settings
-from app.shared_store import StoreError
+from app.shared_store import Collection, StoreError
 
+log = get_logger(__name__)
 router = APIRouter(prefix="/api/connections", tags=["connections"])
 
 MAX_PAGES = 10  # 1,000 campaigns is plenty for a picker
@@ -103,6 +105,8 @@ class Overview(BaseModel):
     replies: list[Reply] = []
     replies_error: str | None = None
     meetings_booked: int | None = None  # Instantly's own count; None when it couldn't be read
+    stale: bool = False  # Instantly couldn't be read just now: this is the last saved answer
+    error: str | None = None  # why, when stale
 
 
 class TestOut(BaseModel):
@@ -149,6 +153,9 @@ async def instantly_campaigns() -> list[Campaign]:
 
 
 OVERVIEW_TTL_S = 60.0  # short, so the dashboard follows Instantly closely
+# The last good overview, shared by every server instance: a new instance answers from it, and a busy or
+# unreachable Instantly shows it (marked stale) instead of an error that the pages read as disconnected.
+OVERVIEWS = Collection("instantly_overview", "instantly_overview.json", 5, order="saved")
 REPLIES_SHOWN = 20
 _AUTO_SUBJECT = re.compile(r"^\s*(automatic reply|auto[- ]?reply|autoreply|out of (the )?office|ooo\b)", re.I)
 _TAGS = re.compile(r"<(script|style)[^>]*>.*?</\1>|<[^>]+>", re.I | re.S)
@@ -298,6 +305,14 @@ async def instantly_overview(days: int = Query(360, ge=1, le=730), refresh: bool
     hit = _overview_cache.get(cache_key)
     if hit and not refresh and hit[0] > time.time():
         return hit[1]
+    try:
+        saved = await OVERVIEWS.get(cache_key)
+    except StoreError:
+        saved = None
+    if saved and not refresh and time.time() - float(saved.get("saved") or 0) < OVERVIEW_TTL_S:
+        out = Overview(**saved["overview"])
+        _overview_cache[cache_key] = (float(saved["saved"]) + OVERVIEW_TTL_S, out)
+        return out
     end = datetime.now(UTC).date()
     start = end - timedelta(days=days - 1)
     try:
@@ -309,7 +324,10 @@ async def instantly_overview(days: int = Query(360, ge=1, le=730), refresh: bool
             _meetings_booked(),
         )
     except ConnectorError as exc:
-        raise HTTPException(502, str(exc)) from exc
+        if not saved:
+            raise HTTPException(502, str(exc)) from exc
+        log.warning("instantly_overview_stale", error=str(exc)[:200])
+        return Overview(**{**saved["overview"], "stale": True, "error": str(exc)})
     campaigns = _campaign_stats(listed, analytics)
     out = Overview(
         start=start.isoformat(),
@@ -324,6 +342,10 @@ async def instantly_overview(days: int = Query(360, ge=1, le=730), refresh: bool
     if len(_overview_cache) > 20:
         _overview_cache.clear()
     _overview_cache[cache_key] = (time.time() + OVERVIEW_TTL_S, out)
+    try:
+        await OVERVIEWS.put({"id": cache_key, "saved": time.time(), "overview": out.model_dump()})
+    except StoreError as exc:
+        log.warning("instantly_overview_unsaved", error=str(exc)[:200])
     return out
 
 

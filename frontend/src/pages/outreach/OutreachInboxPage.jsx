@@ -359,21 +359,30 @@ function OutreachInboxPage() {
      open, the server writes the missing ones in batches (fast model) and each lands in its box as it arrives.
      Off when the agents' auto-run is off. */
   const autoOn = !!(auto?.auto_run && auto?.model_ready);
+  const fetchedAt = inbox.data?.fetched_at;
+  const writing = React.useRef(false);
+  const mounted = React.useRef(true);
+  React.useEffect(() => () => { mounted.current = false; }, []);
+  /* Runs when the page opens and again each time the list refreshes (every 2 minutes, or Refresh), so a reply
+     that arrives while the Inbox is open gets its draft too. One run at a time. */
   React.useEffect(() => {
-    if (!autoOn) return undefined;
-    let alive = true;
+    if (!autoOn || writing.current) return;
+    writing.current = true;
     (async () => {
-      for (let round = 0; alive && round < 25; round++) {
-        let r;
-        try { r = await prewriteDrafts(8); } catch { return; } // tried again next time the Inbox opens
-        if (!alive) return;
-        const got = Object.entries(r.drafts ?? {});
-        if (got.length) setLocal((l) => ({ ...l, ...Object.fromEntries(got.map(([id, d]) => [id, { ...l[id], draft: d }])) }));
-        if (r.off || !r.left || !r.written) return;
+      try {
+        for (let round = 0; mounted.current && round < 25; round++) {
+          let r;
+          try { r = await prewriteDrafts(8); } catch { return; } // tried again on the next refresh
+          if (!mounted.current) return;
+          const got = Object.entries(r.drafts ?? {});
+          if (got.length) setLocal((l) => ({ ...l, ...Object.fromEntries(got.map(([id, d]) => [id, { ...l[id], draft: d }])) }));
+          if (r.off || !r.left || !r.written) return;
+        }
+      } finally {
+        writing.current = false;
       }
     })();
-    return () => { alive = false; };
-  }, [autoOn]);
+  }, [autoOn, fetchedAt]);
 
   /* Opening one that has no draft yet writes it now, without waiting for its turn in the batches. */
   const autoAsked = React.useRef(new Set());
@@ -430,7 +439,7 @@ function OutreachInboxPage() {
             <button type="button" className="btn" onClick={toggleAuto} aria-pressed={auto.auto_run}
               title={auto.model_ready ? "When on, the Inbox Manager reads each new reply as it arrives and the Reply Agent drafts an answer. Nothing is sent without a person." : "Add an AI model key on the Integrations page first."}>
               <BotIcon size={14} className={clsx(auto.auto_run && auto.model_ready ? "text-success" : "text-sub")} />
-              Auto-sort {auto.auto_run ? (auto.model_ready ? "on" : "on (no AI key)") : "off"}
+              Auto-sort & drafts {auto.auto_run ? (auto.model_ready ? "on" : "on (no AI key)") : "off"}
             </button>
           )}
           <button type="button" className="btn" onClick={sortNew} disabled={agentBusy === "new"} title="Have the agents read the newest replies they haven't read yet (up to 5, from the last 3 days)">
