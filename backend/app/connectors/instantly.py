@@ -144,7 +144,7 @@ async def reply_to_email(sending_account: str, reply_to_uuid: str, subject: str,
             "Sending is switched off on the server (OUTBOUND_SEND_ENABLED is false). Nothing was sent."
         )
     payload = {
-        "eh": sending_account,
+        "eaccount": sending_account,
         "reply_to_uuid": reply_to_uuid,
         "subject": subject,
         "body": {"text": body},

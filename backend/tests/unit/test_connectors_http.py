@@ -120,7 +120,7 @@ async def test_reply_sends_when_switched_on(monkeypatch: pytest.MonkeyPatch) -> 
     assert await instantly.reply_to_email("me@x.test", "u1", "Re: hi", "Hey") == {"id": "e1"}
     assert seen[0].url.path.endswith("/emails/reply")
     assert json.loads(seen[0].content) == {
-        "eh": "me@x.test",
+        "eaccount": "me@x.test",
         "reply_to_uuid": "u1",
         "subject": "Re: hi",
         "body": {"text": "Hey"},
