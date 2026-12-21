@@ -60,7 +60,7 @@ def model(monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]) -> dict[str, An
     monkeypatch.setattr(providers, "configured", lambda _p: True)
     seen["links"] = {}
 
-    async def invite_links(refresh: bool = False) -> dict[str, str]:
+    async def invite_links(refresh: bool = False, **_: Any) -> dict[str, str]:
         return seen["links"]
 
     monkeypatch.setattr(o, "invite_links", invite_links)
@@ -213,12 +213,13 @@ def test_run_new_stops_when_there_is_no_model_key(model: dict[str, Any]) -> None
     assert out["ran"] == 0 and out["failed"] == 1 and "Integrations" in out["errors"][0]
 
 
-def test_after_new_reply_respects_auto_run_and_never_raises(
+def test_after_new_reply_drafts_even_with_auto_sort_off_and_never_raises(
     model: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    lead = next(t["lead"] for t in run(o.inbox())["threads"] if ia.needs_reply(t))
     run(ia.AGENT_SETTINGS.put({"id": ia.INBOX_MANAGER, "auto_run": False}))
-    run(ia.after_new_reply("t1@acme.com"))
-    assert model["calls"] == []
+    run(ia.after_new_reply(lead))
+    assert [c["role"] for c in model["calls"]] == [ia.REPLY_AGENT]  # a draft, but no sorting
     run(ia.AGENT_SETTINGS.put({"id": ia.INBOX_MANAGER, "auto_run": True}))
 
     async def boom(**_: Any) -> Any:
@@ -425,7 +426,9 @@ def test_prewrite_stops_without_a_model_key(model: dict[str, Any]) -> None:
     assert out["written"] == 0 and out["failed"] >= 1 and len(model["calls"]) <= ia.PREWRITE_PARALLEL
 
 
-def test_prewrite_route_follows_auto_run(model: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_prewrite_route_writes_whatever_auto_sort_is(
+    model: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     async def wide(limit: int = ia.MAX_BATCH, **_: Any) -> Any:
         return await PREWRITE(limit=limit, days=3650)
 
@@ -433,9 +436,6 @@ def test_prewrite_route_follows_auto_run(model: dict[str, Any], monkeypatch: pyt
     monkeypatch.setattr(ia, "prewrite", wide)
     c = _client(monkeypatch)
     run(ia.AGENT_SETTINGS.put({"id": ia.INBOX_MANAGER, "auto_run": False}))
-    r = c.post("/api/outreach/agents/prewrite", json={"limit": 2})
-    assert r.json()["off"] is True and model["calls"] == []
-    run(ia.AGENT_SETTINGS.put({"id": ia.INBOX_MANAGER, "auto_run": True}))
     body = c.post("/api/outreach/agents/prewrite", json={"limit": 2}).json()
     assert body["written"] == min(2, len(_waiting())) and body["left"] == len(_waiting()) - body["written"]
 
@@ -461,3 +461,31 @@ def test_interested_leads_are_written_first(model: dict[str, Any]) -> None:
     run(ia.prewrite(limit=len(hot), days=3650))
     asked = {c["prompt"].split("<", 1)[1].split(">", 1)[0] for c in model["calls"]}
     assert asked == hot
+
+
+def test_sender_names_are_saved_for_every_server_instance(
+    model: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert run(ia.sender_first_name("me@send.com")) == "Ian"
+    ia._sender_names.clear()  # a fresh server instance
+
+    async def no_lookup(**_: Any) -> Any:
+        raise AssertionError("asked Instantly although the names are saved")
+
+    monkeypatch.setattr(instantly, "list_accounts", no_lookup)
+    assert run(ia.sender_first_name("ME@send.com")) == "Ian"
+    assert run(ia.sender_first_name("other@send.com")) is None  # looked up within the day: not again
+
+
+def test_write_with_ai_uses_the_saved_invite_links(
+    model: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[dict[str, Any]] = []
+
+    async def invite_links(refresh: bool = False, **kw: Any) -> dict[str, str]:
+        asked.append(kw)
+        return {}
+
+    monkeypatch.setattr(o, "invite_links", invite_links)
+    run(ia.run_thread("t1", write=True))
+    assert asked and all(k.get("saved_ok") for k in asked)

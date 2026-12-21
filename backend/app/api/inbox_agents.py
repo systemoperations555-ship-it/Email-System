@@ -9,10 +9,11 @@ anything:
   person picked one.
 - Reply Agent: for replies routed to it, a draft in the F&F voice. Placeholders are filled by code; the invite
   link stays "[EVENT LINK]" so the Inbox fills it from the confirmed Event Map row and checks it. The draft
-  waits in the Inbox reply box: a person reads it and presses Send, which queues it in the Approval Center.
+  waits in the Inbox reply box: a person reads it and presses Send, which sends it.
 
-They run on new replies (after the Instantly webhook, when auto-run is on), on one conversation from the
-Inbox, or on a capped batch of recent replies. Every run is logged in Agent Activity with its cost.
+Sorting runs on new replies (after the Instantly webhook) only when auto-run ("Auto-sort") is on. Drafts are
+written ahead whenever a model key is saved: for each new reply after the webhook, and for every waiting
+conversation while the Inbox is open (one fast-model call each). Every run is logged in Agent Activity.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
@@ -204,7 +206,7 @@ async def link_status(campaign_id: str | None) -> tuple[bool, str]:
         return True, f"This campaign has a confirmed invite link: {invite}"
     if not (row and (row.get("link") or row.get("eventId"))):
         try:
-            found = (await outreach.invite_links()).get(str(campaign_id))
+            found = (await outreach.invite_links(saved_ok=True)).get(str(campaign_id))
         except StoreError:
             found = None
         if found:
@@ -260,28 +262,48 @@ def clean_triage(d: dict[str, Any]) -> dict[str, Any]:
 
 
 _sender_names: dict[str, str] = {}
+SENDERS_S = 24 * 3600.0  # an inbox missing from the saved names is looked up again after this
 
 
 async def sender_first_name(account: str | None) -> str | None:
-    """The sending inbox's first name, as Instantly has it (cached)."""
+    """The sending inbox's first name, as Instantly has it. Kept in memory and saved for every server
+    instance, so a draft doesn't wait for Instantly's account list on a fresh one."""
     if not account:
         return None
-    if account.lower() not in _sender_names:
-        cursor = None
+    key = account.lower()
+    if key not in _sender_names:
         try:
-            for _ in range(10):
-                page = await instantly.list_accounts(starting_after=cursor)
-                items = (page or {}).get("items") or []
-                for a in items:
-                    if isinstance(a, dict) and a.get("email"):
-                        _sender_names[str(a["email"]).lower()] = str(a.get("first_name") or "").strip()
-                cursor = (page or {}).get("next_starting_after")
-                if not items or not cursor:
-                    break
-        except ConnectorError:
-            return None
-        _sender_names.setdefault(account.lower(), "")
-    return _sender_names[account.lower()] or None
+            saved = await outreach.SNAPSHOTS.get("senders") or {}
+        except StoreError:
+            saved = {}
+        names = saved.get("names") if isinstance(saved.get("names"), dict) else {}
+        _sender_names.update(names)
+        if key not in names and time.time() - float(saved.get("synced") or 0) >= SENDERS_S:
+            await _read_senders()
+        _sender_names.setdefault(key, "")
+    return _sender_names[key] or None
+
+
+async def _read_senders() -> None:
+    cursor = None
+    found: dict[str, str] = {}
+    try:
+        for _ in range(10):
+            page = await instantly.list_accounts(starting_after=cursor)
+            items = (page or {}).get("items") or []
+            for a in items:
+                if isinstance(a, dict) and a.get("email"):
+                    found[str(a["email"]).lower()] = str(a.get("first_name") or "").strip()
+            cursor = (page or {}).get("next_starting_after")
+            if not items or not cursor:
+                break
+    except ConnectorError:
+        return
+    _sender_names.update(found)
+    try:
+        await outreach.SNAPSHOTS.put({"id": "senders", "names": found, "synced": time.time()})
+    except StoreError:
+        log.warning("senders_not_saved")
 
 
 def fill(body: str, first_name: str | None, sender: str | None) -> str:
@@ -359,9 +381,15 @@ async def run_thread(
 
     `offline` reads the conversation as saved here, never from Instantly (background drafts)."""
     t = await _thread_row(thread_id)
-    state = (await outreach.INBOX_STATE.get(thread_id)) or {}
+    # Everything a run needs at once, so a person pressing Write with AI waits for one round, not five.
+    state, messages, (has_link, link_note), sender = await asyncio.gather(
+        outreach.INBOX_STATE.get(thread_id),
+        outreach.saved_thread(thread_id) if offline else outreach.thread(thread_id),
+        link_status(t.get("campaign_id")),
+        sender_first_name(t.get("account")),
+    )
+    state = state or {}
     email_id = t["email_id"]
-    messages = await (outreach.saved_thread(thread_id) if offline else outreach.thread(thread_id))
     who = t.get("name") or t.get("lead") or "the lead"
     company = f", {t['company']}" if t.get("company") else ""
     context = (
@@ -378,7 +406,6 @@ async def run_thread(
     draft = state.get("draft") if (state.get("draft") or {}).get("email_id") == email_id else None
     wants_reply = write or (triage["route"] == "reply_agent" and not t.get("answered") and not t.get("done"))
     if wants_reply and (draft is None or force or write):
-        has_link, link_note = await link_status(t.get("campaign_id"))
         prompt = (
             f"{context}\n\nThe Inbox Manager's triage:\n"
             f"{json.dumps(triage, ensure_ascii=False) if triage else 'not sorted yet'}\n\n"
@@ -398,7 +425,7 @@ async def run_thread(
         draft = {
             "email_id": email_id,
             "action": action,
-            "body": fill(body, first, await sender_first_name(t.get("account"))) if action == "draft" else "",
+            "body": fill(body, first, sender) if action == "draft" else "",
             "reason": str(data.get("reason") or "")[:400],
             "summary": str(data.get("summary") or "")[:300],
             "has_link": has_link,
@@ -540,12 +567,14 @@ async def prewrite(
 async def after_new_reply(lead: str | None = None) -> None:
     """Called after the Instantly webhook. Best effort: a failure is logged, never raised."""
     try:
-        if not lead or not await auto_run() or not model_ready():
+        if not lead or not model_ready():
             return
-        # Only the reply that just arrived, so Instantly isn't kept waiting; "Sort new replies" does the rest.
-        out = await run_new(lead=lead, only_lead=True)
-        log.info("agents_after_reply", **{k: v for k, v in out.items() if k != "errors"})
-        # Sorted for a person, or not sorted: it still opens with a draft in the reply box.
+        if await auto_run():
+            # Only the reply that just arrived, so Instantly is not kept waiting; "Sort new replies" does
+            # the rest.
+            out = await run_new(lead=lead, only_lead=True)
+            log.info("agents_after_reply", **{k: v for k, v in out.items() if k != "errors"})
+        # Sorted or not: it opens with a draft already in the reply box.
         wrote = await prewrite(limit=1, lead=lead, only_lead=True)
         log.info("agents_prewrite_after_reply", written=wrote["written"], failed=wrote["failed"])
     except Exception as exc:  # the webhook must still answer
@@ -580,7 +609,8 @@ class PrewriteIn(BaseModel):
 
 @router.post("/prewrite")
 async def prewrite_batch(body: PrewriteIn) -> dict[str, Any]:
-    """The Inbox calls this while open, until each waiting conversation has a draft. Off with auto-run."""
-    if not await auto_run():
+    """The Inbox calls this while open, until each waiting conversation has a draft (whatever Auto-sort is:
+    drafts cost one fast-model call each, and a person still sends every one)."""
+    if not model_ready():
         return {"written": 0, "failed": 0, "left": 0, "drafts": {}, "errors": [], "off": True}
     return await prewrite(limit=body.limit)

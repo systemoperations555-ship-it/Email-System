@@ -319,23 +319,21 @@ def test_mark_read(monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]) -> Non
     assert c.get("/api/outreach/inbox").json()["threads"][0]["unread"] is False
 
 
-def test_reply_waits_for_approval_while_sending_is_off(
+def test_reply_is_refused_and_never_queued_while_sending_is_off(
     monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]
 ) -> None:
     c = _client(monkeypatch, send=False)
     r = c.post("/api/outreach/inbox/reply", json={"email_id": "r1", "body": "Here you go."})
-    assert r.status_code == 200
-    body = r.json()
-    assert body["status"] == "pending" and "Sending is turned off" in body["note"]
-    row = next(a for a in c.get("/api/approvals").json() if a["id"] == body["id"])
-    assert row["kind"] == "instantly_reply" and row["params"]["reply_to_uuid"] == "r1"
-    assert row["params"]["subject"] == "Re: hi" and row["params"]["sending_account"] == "me@send.com"
+    assert r.status_code == 409 and "Sending is switched off" in r.json()["detail"]
+    assert c.get("/api/approvals").json() == []  # nothing waits in the Approval Center
     # Only an email a lead sent can be answered, and an empty reply is refused.
     assert c.post("/api/outreach/inbox/reply", json={"email_id": "m1", "body": "x"}).status_code == 422
     assert c.post("/api/outreach/inbox/reply", json={"email_id": "r1", "body": ""}).status_code == 422
 
 
-def test_reply_is_sent_at_once_by_an_approver(monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]) -> None:
+def test_reply_is_sent_at_once_without_the_approval_center(
+    monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]
+) -> None:
     sent: list[dict] = []
 
     async def reply_to_email(account: str, reply_to: str, subject: str, body: str) -> Any:
@@ -360,6 +358,18 @@ def test_reply_is_sent_at_once_by_an_approver(monkeypatch: pytest.MonkeyPatch, f
             "body": "Tuesday works.",
         }
     ]
+    assert c.get("/api/approvals").json() == []
+    assert any("sent from the Inbox" in a["summary"] for a in c.get("/api/activity").json())
+
+
+def test_a_reply_instantly_refuses_says_why(monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]) -> None:
+    async def reply_to_email(*_: Any) -> Any:
+        raise ConnectorError("Instantly said no")
+
+    monkeypatch.setattr(instantly, "reply_to_email", reply_to_email)
+    c = _client(monkeypatch, send=True)
+    r = c.post("/api/outreach/inbox/reply", json={"email_id": "r3", "body": "Tuesday works."}).json()
+    assert r == {"status": "failed", "result": "Instantly said no"}
 
 
 # ---------------------------------------------------------------- follow-ups

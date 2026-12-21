@@ -6,9 +6,9 @@ Inbox
 - GET  /api/outreach/inbox/thread/{thread_id}: the whole conversation, oldest first, as plain text.
 - PUT  /api/outreach/inbox/state/{thread_id}: the team's category, archived or done mark for a conversation.
 - POST /api/outreach/inbox/thread/{thread_id}/read: mark it read in Instantly.
-- POST /api/outreach/inbox/reply: answer a lead. Goes through the approval step (app/brain/approvals.py): an
-  approver's click sends it at once, anyone else's waits in the Approval Center. Sending still needs
-  OUTBOUND_SEND_ENABLED=true; while it is off nothing is sent and the reason is shown.
+- POST /api/outreach/inbox/reply: answer a lead. Sent at once through Instantly (a person wrote or read it
+  and pressed Send; it never waits in the Approval Center), and logged in Agent Activity. Sending still needs
+  OUTBOUND_SEND_ENABLED=true; while it is off nothing is sent or kept, and the reason is shown.
 Follow-ups
 - POST /api/outreach/followups/sync: turn conversations that wait on us into rows of the "followups" list the
   Follow-ups page shows (and close the ones answered in Instantly). Edits made on that page are kept.
@@ -36,7 +36,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.auth import User, current_user
-from app.brain import approvals
+from app.brain.store import record_activity
 from app.connectors import ConnectorError, instantly
 from app.logging import get_logger
 from app.settings import get_settings
@@ -708,29 +708,41 @@ async def reply(body: ReplyIn, user: Annotated[User, Depends(current_user)]) -> 
         "subject": subject[:300],
         "body": body.body,
     }
+    if not get_settings().OUTBOUND_SEND_ENABLED:
+        raise HTTPException(
+            409,
+            "Sending is switched off on the server (OUTBOUND_SEND_ENABLED is false). Nothing was sent; "
+            "your reply is still in the box.",
+        )
+    if not params["sending_account"]:
+        raise HTTPException(422, "This email has no sending account to reply from.")
+    started = datetime.now(UTC).isoformat()
+    who = params["to"] or "a lead"
     try:
-        row = await approvals.propose(
-            "instantly_reply",
-            params,
-            f"Reply from the Inbox by {user.email}",
-            proposed_by=f"inbox:{user.email}",
+        await instantly.reply_to_email(
+            params["sending_account"], params["reply_to_uuid"], params["subject"], params["body"]
         )
-        sending = get_settings().OUTBOUND_SEND_ENABLED
-        if sending and user.approver and row.get("status") == "pending":
-            row = await approvals.approve(row["id"], decided_by=user.email)
-    except approvals.ApprovalError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    if row.get("status") == "done":
-        forget()
-    if row.get("status") == "pending":
-        note = (
-            "Sending is turned off, so nothing was sent. The reply waits in the Approval Center."
-            if not sending
-            else "Waiting in the Approval Center for an approver."
+    except ConnectorError as exc:
+        await _log_send(user, who, started, str(exc))
+        return {"status": "failed", "result": str(exc)}
+    forget()
+    await _log_send(user, who, started, None)
+    return {"status": "done", "result": "Sent."}
+
+
+async def _log_send(user: User, who: str, started: str, error: str | None) -> None:
+    """Agent Activity keeps a line for every reply sent from the Inbox. Never stops the answer."""
+    try:
+        await record_activity(
+            f"inbox:{user.email}",
+            "action",
+            f"Reply to {who} sent from the Inbox" if error is None else f"Reply to {who} not sent",
+            status="ok" if error is None else "failed",
+            error=error,
+            started=started,
         )
-    else:
-        note = None
-    return {"id": row.get("id"), "status": row.get("status"), "result": row.get("result"), "note": note}
+    except StoreError:
+        log.warning("inbox_send_log_failed")
 
 
 # ---------------------------------------------------------------- Follow-ups
@@ -989,11 +1001,12 @@ def invite_link_of(campaign: dict[str, Any]) -> str | None:
     return f"https://luma.com/{slugs.pop()}" if len(slugs) == 1 else None
 
 
-async def invite_links(refresh: bool = False) -> dict[str, str]:
+async def invite_links(refresh: bool = False, *, saved_ok: bool = False) -> dict[str, str]:
     """Campaign id -> the invite link in that campaign's emails. Saved for an hour (shared by every server
-    instance), because reading every campaign's emails takes a request per campaign."""
+    instance), because reading every campaign's emails takes a request per campaign. `saved_ok` (Write with
+    AI, where a person waits) takes the saved copy whatever its age; the Inbox page refreshes it."""
     snap = await SNAPSHOTS.get("invite_links") or {}
-    fresh = time.time() - float(snap.get("at") or 0) < LINKS_TTL_S
+    fresh = saved_ok or time.time() - float(snap.get("at") or 0) < LINKS_TTL_S
     if isinstance(snap.get("links"), dict) and fresh and not refresh:
         return snap["links"]
     try:

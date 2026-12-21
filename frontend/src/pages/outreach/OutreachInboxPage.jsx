@@ -331,7 +331,9 @@ function OutreachInboxPage() {
       if (r.status === "done") {
         setDrafts((d) => ({ ...d, [t.id]: "" }));
         setLocal((l) => ({ ...l, [t.id]: { ...l[t.id], answered: true } }));
-        loadThread(t.id).then((messages) => setThread({ id: t.id, messages, error: null })).catch(() => {});
+        // The sent reply shows in the conversation at once (Instantly lists it a little later).
+        const mine = { id: `sent-${Date.now()}`, direction: "reply", at: new Date().toISOString(), account: t.account, text: check.text };
+        setThread((th) => (th.id === t.id ? { ...th, messages: [...(th.messages ?? []), mine] } : th));
       }
     } catch (e) {
       setActionError(e.message);
@@ -357,8 +359,8 @@ function OutreachInboxPage() {
   };
   /* Every conversation waiting for an answer opens with its draft already in the reply box: while this page is
      open, the server writes the missing ones in batches (fast model) and each lands in its box as it arrives.
-     Off when the agents' auto-run is off. */
-  const autoOn = !!(auto?.auto_run && auto?.model_ready);
+     Needs only a model key: Auto-sort switches the sorting, not the drafts. */
+  const autoOn = !!auto?.model_ready;
   const fetchedAt = inbox.data?.fetched_at;
   const writing = React.useRef(false);
   const mounted = React.useRef(true);
@@ -437,9 +439,9 @@ function OutreachInboxPage() {
           )}
           {auto && (
             <button type="button" className="btn" onClick={toggleAuto} aria-pressed={auto.auto_run}
-              title={auto.model_ready ? "When on, the Inbox Manager reads each new reply as it arrives and the Reply Agent drafts an answer. Nothing is sent without a person." : "Add an AI model key on the Integrations page first."}>
+              title={auto.model_ready ? "When on, the Inbox Manager sorts each new reply as it arrives. Drafts are written for every waiting reply either way; nothing is sent until you press Send." : "Add an AI model key on the Integrations page first."}>
               <BotIcon size={14} className={clsx(auto.auto_run && auto.model_ready ? "text-success" : "text-sub")} />
-              Auto-sort & drafts {auto.auto_run ? (auto.model_ready ? "on" : "on (no AI key)") : "off"}
+              Auto-sort {auto.auto_run ? (auto.model_ready ? "on" : "on (no AI key)") : "off"}
             </button>
           )}
           <button type="button" className="btn" onClick={sortNew} disabled={agentBusy === "new"} title="Have the agents read the newest replies they haven't read yet (up to 5, from the last 3 days)">
@@ -620,7 +622,7 @@ function OutreachInboxPage() {
                   <AgentNote t={msg} busy={agentBusy === msg.id} error={agentError[msg.id]} hasDraft={!!draft.trim()} onWrite={() => writeWithAI(msg)} />
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                     <div className="text-[13px] font-semibold text-ink">Reply to {leadName}</div>
-                    <div className="text-xs text-sub">Sends from {msg.account || "the same account"}, after approval</div>
+                    <div className="text-xs text-sub">Sends from {msg.account || "the same account"} as soon as you press Send</div>
                   </div>
                   <textarea key={msg.id} value={draft} onChange={(e) => setDrafts((d) => ({ ...d, [msg.id]: e.target.value }))}
                     rows={Math.min(16, Math.max(5, draft.split("\n").length + 1))}
@@ -632,8 +634,7 @@ function OutreachInboxPage() {
                   )}
                   {sent && (
                     <p role="status" className={clsx("mt-2 text-xs", sent.status === "done" ? "text-success" : sent.status === "failed" ? "text-danger" : "text-ink")}>
-                      {sent.status === "done" ? "Sent." : sent.status === "failed" ? `Not sent: ${sent.result}` : sent.note}
-                      {sent.status === "pending" && <React.Fragment> <Link to="/dashboard/approvals" className="font-medium underline">Open Approval Center</Link></React.Fragment>}
+                      {sent.status === "done" ? "Sent." : `Not sent: ${sent.result}`}
                     </p>
                   )}
                   <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
