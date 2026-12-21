@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import html
+import re
 from typing import Any
 
 import httpx
@@ -147,6 +149,28 @@ async def reply_to_email(sending_account: str, reply_to_uuid: str, subject: str,
         "eaccount": sending_account,
         "reply_to_uuid": reply_to_uuid,
         "subject": subject,
-        "body": {"text": body},
+        "body": {"text": body, "html": text_to_html(body)},
     }
     return await _request("POST", "/emails/reply", json=payload)
+
+
+_URL = re.compile(r"https?://[^\s<>\"']+")
+
+
+def _line_html(line: str) -> str:
+    out, last = [], 0
+    for m in _URL.finditer(line):
+        url = m.group(0).rstrip(".,;:!?)")
+        out.append(html.escape(line[last : m.start()]))
+        out.append(f'<a href="{html.escape(url, quote=True)}">{html.escape(url)}</a>')
+        last = m.start() + len(url)
+    out.append(html.escape(line[last:]))
+    return "".join(out)
+
+
+def text_to_html(text: str) -> str:
+    """Plain text as Instantly's own email HTML: one <div> per line, an empty line as <div><br /></div>.
+
+    Sent as text only, Instantly runs the lines together, so a reply arrives as one block."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").strip("\n").split("\n")
+    return "".join(f"<div>{_line_html(x)}</div>" if x.strip() else "<div><br /></div>" for x in lines)

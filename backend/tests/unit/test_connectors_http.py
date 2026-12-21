@@ -123,8 +123,17 @@ async def test_reply_sends_when_switched_on(monkeypatch: pytest.MonkeyPatch) -> 
         "eaccount": "me@x.test",
         "reply_to_uuid": "u1",
         "subject": "Re: hi",
-        "body": {"text": "Hey"},
+        "body": {"text": "Hey", "html": "<div>Hey</div>"},
     }
+
+
+def test_reply_html_keeps_lines_blank_lines_and_links() -> None:
+    got = instantly.text_to_html("Hi Steve,\r\n\nSee https://lu.ma/x?a=1&b=2.\n<Jeff>\n")
+    assert got == (
+        "<div>Hi Steve,</div><div><br /></div>"
+        '<div>See <a href="https://lu.ma/x?a=1&amp;b=2">https://lu.ma/x?a=1&amp;b=2</a>.</div>'
+        "<div>&lt;Jeff&gt;</div>"
+    )
 
 
 # ---------------------------------------------------------------- Luma
