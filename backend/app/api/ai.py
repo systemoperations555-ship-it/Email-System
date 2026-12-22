@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from agents.registry import definition, prompt_for, skills_for
 from agents.skills import with_skills
@@ -35,18 +35,57 @@ class AiStatus(BaseModel):
     sdk_version: str
 
 
+TURN_CHARS = 6000
+QUESTION_CHARS = 8000
+CONTEXT_CHARS = 20000
+HISTORY_TURNS = 24
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 class Turn(BaseModel):
     role: Literal["user", "assistant"]
-    content: str = Field(min_length=1, max_length=6000)
+    content: str = Field(min_length=1, max_length=TURN_CHARS)
+
+    @field_validator("content", mode="before")
+    @classmethod
+    def _shorten(cls, v: Any) -> Any:
+        return _clip(v, TURN_CHARS) if isinstance(v, str) else v
 
 
 class AskIn(BaseModel):
-    question: str = Field(min_length=1, max_length=2000)
-    context: str | None = Field(None, max_length=20000)
+    """A question for the Brain. Text that is too long is shortened, never refused: a long chat or a busy
+    page must not stop the question (these limits only bound what is sent to the model)."""
+
+    question: str = Field(min_length=1, max_length=QUESTION_CHARS)
+    context: str | None = Field(None, max_length=CONTEXT_CHARS)
     # True when the question continues the conversation on screen: the last answers are then sent along.
     follow_up: bool = False
     # The conversation in the chat panel so far, oldest first (used instead of follow_up when given).
-    history: list[Turn] = Field(default_factory=list, max_length=24)
+    history: list[Turn] = Field(default_factory=list, max_length=HISTORY_TURNS)
+
+    @field_validator("question", mode="before")
+    @classmethod
+    def _short_question(cls, v: Any) -> Any:
+        return _clip(v.strip(), QUESTION_CHARS) if isinstance(v, str) else v
+
+    @field_validator("context", mode="before")
+    @classmethod
+    def _short_context(cls, v: Any) -> Any:
+        return _clip(v, CONTEXT_CHARS) if isinstance(v, str) else v
+
+    @field_validator("history", mode="before")
+    @classmethod
+    def _recent_history(cls, v: Any) -> Any:
+        if not isinstance(v, list):
+            return v
+        turns = [t for t in v if not isinstance(t, dict) or str(t.get("content") or "").strip()]
+        turns = turns[-HISTORY_TURNS:]
+        while turns and isinstance(turns[0], dict) and turns[0].get("role") == "assistant":
+            turns = turns[1:]  # the kept part starts with a question, as the model expects
+        return turns
 
 
 class AiOut(BaseModel):

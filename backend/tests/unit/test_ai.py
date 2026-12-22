@@ -249,3 +249,14 @@ def test_bad_gateway_on_api_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     c = _client(monkeypatch, **KEY)
     r = c.post("/api/ai/ask", json={"question": "x"})
     assert r.status_code == 502 and "Try again" in r.json()["detail"]
+
+
+def test_a_long_chat_or_page_is_shortened_never_refused() -> None:
+    from app.api.ai import AskIn
+
+    history = [{"role": "user" if i % 2 == 0 else "assistant", "content": "x" * 9000} for i in range(41)]
+    history.append({"role": "assistant", "content": "   "})
+    body = AskIn(question="q" * 9000, context="c" * 50000, history=history)
+    assert len(body.question) == 8000 and len(body.context or "") == 20000
+    assert 0 < len(body.history) <= 24 and body.history[0].role == "user"
+    assert all(len(t.content) == 6000 for t in body.history)
