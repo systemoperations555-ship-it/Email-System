@@ -127,6 +127,14 @@ async def test_reply_sends_when_switched_on(monkeypatch: pytest.MonkeyPatch) -> 
     }
 
 
+async def test_set_email_unread_patches_the_email(monkeypatch: pytest.MonkeyPatch) -> None:
+    _env(monkeypatch, INSTANTLY_API_KEY="i-secret")
+    seen = _route(monkeypatch, lambda _r: httpx.Response(200, json={"id": "e1"}))
+    await instantly.set_email_unread("e1", True)
+    assert seen[0].method == "PATCH" and seen[0].url.path.endswith("/emails/e1")
+    assert json.loads(seen[0].content) == {"is_unread": 1}
+
+
 def test_reply_html_keeps_lines_blank_lines_and_links() -> None:
     got = instantly.text_to_html("Hi Steve,\r\n\nSee https://lu.ma/x?a=1&b=2.\n<Jeff>\n")
     assert got == (

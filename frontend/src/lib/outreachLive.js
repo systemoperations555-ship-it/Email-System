@@ -125,6 +125,7 @@ export const loadThread = (id) =>
   });
 export const setThreadState = (id, patch) => call(`/api/outreach/inbox/state/${enc(id)}`, { method: "PUT", body: patch });
 export const markThreadRead = (id) => call(`/api/outreach/inbox/thread/${enc(id)}/read`, { method: "POST" });
+export const markThreadUnread = (id) => call(`/api/outreach/inbox/thread/${enc(id)}/unread`, { method: "POST" });
 export const sendReply = (emailId, body) => call("/api/outreach/inbox/reply", { method: "POST", body: { email_id: emailId, body } });
 export const syncFollowUps = () => call("/api/outreach/followups/sync", { method: "POST" });
 

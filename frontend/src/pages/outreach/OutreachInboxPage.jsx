@@ -12,6 +12,7 @@ import {
   CornerUpLeft as RepliedIcon,
   Inbox as InboxIcon,
   Mail as MailIcon,
+  MailOpen as MailOpenIcon,
   RefreshCw as RefreshIcon,
   RotateCcw as ResetIcon,
   Search as SearchIcon,
@@ -30,6 +31,7 @@ import {
   cachedThread,
   loadThread,
   markThreadRead,
+  markThreadUnread,
   needsReply,
   runAgents,
   runNewAgents,
@@ -46,8 +48,9 @@ const FILTERS = [
   { key: "all", label: "All replies", test: (t) => !t.archived },
   { key: "needs_reply", label: "Needs reply", test: needsReply },
   { key: "unread", label: "Unread", test: (t) => !t.archived && t.unread },
+  { key: "read", label: "Read", test: (t) => !t.archived && !t.unread },
   ...CATEGORIES.map((c) => ({ key: c.key, label: c.label, cat: c, test: (t) => !t.archived && t.category === c.key })),
-  { key: "answered", label: "Answered", test: (t) => !t.archived && (t.answered || t.done) },
+  { key: "answered", label: "Replied", test: (t) => !t.archived && (t.answered || t.done) },
   { key: "archived", label: "Archived", test: (t) => t.archived },
 ];
 
@@ -312,6 +315,18 @@ function OutreachInboxPage() {
   const resetCategory = (t) => change(t, { category: "" }, { category: t.auto_category, category_set: false });
   const toggleArchive = (t) => change(t, { archived: !t.archived }, { archived: !t.archived });
   const toggleDone = (t) => change(t, { done: !t.done }, { done: !t.done });
+  /* Read and unread, here and in Instantly's Unibox. */
+  const toggleRead = async (t) => {
+    const unread = !t.unread;
+    setActionError(null);
+    setLocal((l) => ({ ...l, [t.id]: { ...l[t.id], unread } }));
+    try {
+      await (unread ? markThreadUnread(t.id) : markThreadRead(t.id));
+    } catch (e) {
+      setLocal((l) => ({ ...l, [t.id]: { ...l[t.id], unread: t.unread } }));
+      setActionError(`Couldn't mark it ${unread ? "unread" : "read"}: ${e.message}`);
+    }
+  };
 
   // The Reply Agent's draft fills the box until someone types; clearing it keeps it cleared.
   const withLink = (body, t) => (body ? applyEventLink(body, t.campaign_id, eventMap).text : ""); // [EVENT LINK] -> the link
@@ -528,8 +543,9 @@ function OutreachInboxPage() {
                             <Avatar name={t.name || t.lead} size={32} />
                             <div className="min-w-0 flex-1">
                               <div className="flex items-baseline justify-between gap-2">
-                                <span className={clsx("truncate text-[13.5px] text-ink", t.unread || needsReply(t) ? "font-semibold" : "font-normal")}>
-                                  {t.name || t.lead}
+                                <span className={clsx("flex min-w-0 items-center gap-1.5 text-[13.5px] text-ink", t.unread || needsReply(t) ? "font-semibold" : "font-normal")}>
+                                  {t.unread && <span className="h-2 w-2 shrink-0 rounded-full bg-accent" role="img" aria-label="Unread" title="Unread" />}
+                                  <span className="truncate">{t.name || t.lead}</span>
                                 </span>
                                 <span className="shrink-0 text-[11.5px] text-sub" title={when(t.received_at)}>{ago(t.received_at)}</span>
                               </div>
@@ -537,7 +553,7 @@ function OutreachInboxPage() {
                               <div className={clsx("mt-0.5 line-clamp-2 text-[13px]", needsReply(t) ? "text-ink" : "text-sub")}>{t.preview || t.subject}</div>
                               <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                                 <CategoryBadge category={t.category} />
-                                {t.answered && <Badge tone="good"><RepliedIcon size={11} />Answered</Badge>}
+                                {t.answered && <span title={t.our_reply_at ? `Replied ${when(t.our_reply_at)}` : undefined}><Badge tone="good"><RepliedIcon size={11} />Replied</Badge></span>}
                                 {t.done && !t.answered && <Badge>Done</Badge>}
                                 {t.unread && <Badge tone="brand">Unread</Badge>}
                                 {t.draft?.action === "draft" && !t.answered && <Badge tone="brand"><BotIcon size={11} />Draft ready</Badge>}
@@ -579,11 +595,15 @@ function OutreachInboxPage() {
                       <span className="inline-flex items-center gap-1 text-xs text-sub">
                         {msg.category_set ? "Set by your team" : <React.Fragment><SparklesIcon size={12} className="text-accent" />{msg.triage ? "Sorted by the Inbox Manager" : "Auto"}</React.Fragment>}
                       </span>
-                      {msg.answered && <Badge tone="good">Answered</Badge>}
+                      {msg.answered && <span title={when(msg.our_reply_at)}><Badge tone="good"><RepliedIcon size={11} />Replied {ago(msg.our_reply_at)}</Badge></span>}
+                      {msg.unread ? <Badge tone="brand">Unread</Badge> : <Badge>Read</Badge>}
                       {msg.archived && <Badge>Archived</Badge>}
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
+                    <button type="button" className="icon-btn" aria-label={msg.unread ? "Mark read" : "Mark unread"} title={msg.unread ? "Mark read (here and in Instantly)" : "Mark unread (here and in Instantly)"} onClick={() => toggleRead(msg)}>
+                      {msg.unread ? <MailOpenIcon size={16} /> : <MailIcon size={16} className="text-accent" />}
+                    </button>
                     <button type="button" className="icon-btn" aria-label={msg.done ? "Mark not done" : "Mark done"} title={msg.done ? "Mark not done" : "Mark done (no reply needed)"} onClick={() => toggleDone(msg)}>
                       <DoneIcon size={16} className={clsx(msg.done && "text-success")} />
                     </button>

@@ -50,6 +50,9 @@ MAX_PAGES = {"received": 60, "manual": 30}  # 100 emails a page
 MIN_SYNC_S = 45.0  # at most one Instantly check per kind this often
 NAMES_S = 300.0  # campaign names are read from Instantly at most this often
 FULL_SYNC_S = 6 * 3600.0
+# Read marks made in Instantly (opened in its Unibox, or answered there) are checked this often.
+UNREAD_SYNC_S = 90.0
+UNREAD_PAGES = 3  # 100 unread emails a page
 KEEP_EMAILS = 10_000
 TEXT_KEPT = 3000
 PREVIEW = 300
@@ -342,6 +345,9 @@ def compact(e: dict[str, Any]) -> dict[str, Any]:
         "account": e.get("eaccount"),
         "step": e.get("step"),
         "unread": bool(e.get("is_unread")),
+        # 2 = the lead's email, 3 = one of ours sent by hand (from this Inbox or Instantly's Unibox).
+        # Instantly's "manual" list holds the lead's emails too, so only this tells our replies apart.
+        "ue": e.get("ue_type"),
     }
 
 
@@ -362,7 +368,8 @@ async def synced(kind: str, *, force: bool = False) -> list[dict[str, Any]]:
         and float(stale.get("at") or 0) <= float(snap.get("synced") or 0)
     ):
         return snap["emails"]
-    full = not snap["emails"] or now - float(snap.get("full_at") or 0) > FULL_SYNC_S
+    untyped = any("ue" not in e for e in snap["emails"])  # saved before the email type was kept
+    full = not snap["emails"] or untyped or now - float(snap.get("full_at") or 0) > FULL_SYNC_S
     known = {e["id"] for e in snap["emails"]}
     fresh: list[dict[str, Any]] = []
     cursor = None
@@ -372,7 +379,8 @@ async def synced(kind: str, *, force: bool = False) -> list[dict[str, Any]]:
             # With a saved copy to show, a busy Instantly (429) is answered at once instead of waited out.
             page = await instantly.email_page(
                 {"email_type": kind, "limit": 100, "starting_after": cursor},
-                retries=0 if snap["emails"] else instantly.RETRIES_429,
+                # The saved copy without email types can't tell our replies apart: worth the wait.
+                retries=0 if snap["emails"] and not untyped else instantly.RETRIES_429,
             )
             listed = page.get("items") if isinstance(page, dict) else None
             items = [i for i in listed or [] if isinstance(i, dict)]
@@ -410,6 +418,8 @@ def build_threads(received: list[dict], manual: list[dict], names: dict[str, str
     ours: dict[str, str] = {}
     for e in manual:
         t = e["thread_id"]
+        if e.get("ue") != UE_MANUAL:
+            continue  # the lead's own email, which Instantly lists as "manual" too
         if t and e["at"] > ours.get(t, ""):
             ours[t] = e["at"]
     threads: dict[str, dict[str, Any]] = {}
@@ -444,11 +454,48 @@ def build_threads(received: list[dict], manual: list[dict], names: dict[str, str
     for t, row in threads.items():
         row["our_reply_at"] = ours.get(t)
         row["answered"] = bool(ours.get(t) and ours[t] > row["received_at"])
+        if row["answered"]:
+            row["unread"] = False  # answered (here or in Instantly) after the lead's last email: it was read
     return sorted(threads.values(), key=lambda r: r["received_at"], reverse=True)
 
 
+async def sync_unread(emails: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Read marks made in Instantly reach the Inbox within UNREAD_SYNC_S: one request for the unread
+    emails, instead of reading every email again. Instantly busy: the saved marks stay."""
+    snap = await SNAPSHOTS.get("received")
+    if not snap or not snap.get("emails") or time.time() - float(snap.get("unread_at") or 0) < UNREAD_SYNC_S:
+        return emails
+    unread: set[str] = set()
+    complete, cursor = False, None
+    try:
+        for _ in range(UNREAD_PAGES):
+            page = await instantly.email_page(
+                {"email_type": "received", "is_unread": "true", "limit": 100, "starting_after": cursor},
+                retries=0,
+            )
+            listed = page.get("items") if isinstance(page, dict) else None
+            items = [i for i in listed or [] if isinstance(i, dict)]
+            unread |= {str(i.get("id") or "") for i in items if i.get("is_unread")}
+            cursor = page.get("next_starting_after") if isinstance(page, dict) else None
+            if not items or not cursor:
+                complete = True
+                break
+    except ConnectorError as exc:
+        log.warning("instantly_unread_skipped", error=str(exc)[:200])
+        return emails
+    for e in snap["emails"]:
+        # With more unread emails than the pages read, only marks found are added: none is cleared.
+        e["unread"] = e["id"] in unread or (not complete and bool(e.get("unread")))
+    snap["unread_at"] = time.time()
+    try:
+        await SNAPSHOTS.put(snap)
+    except StoreError as exc:
+        log.warning("instantly_unread_unsaved", error=str(exc)[:200])
+    return snap["emails"]
+
+
 async def _threads(force: bool = False) -> dict[str, Any]:
-    received = await synced("received", force=force)
+    received = await sync_unread(await synced("received", force=force))
     manual = await synced("manual", force=force)
     names = await _campaign_names()
     return {
@@ -537,6 +584,8 @@ async def _saved_messages(thread_id: str) -> list[dict[str, Any]]:
     for kind, direction in (("received", "in"), ("manual", "reply")):
         snap = await SNAPSHOTS.get(kind) or {}
         for e in snap.get("emails") or []:
+            if kind == "manual" and e.get("ue") != UE_MANUAL:
+                continue  # the lead's email, already among the received ones
             if e.get("thread_id") == thread_id:
                 out.append(
                     {
@@ -648,6 +697,7 @@ async def set_state(
 
 @router.post("/inbox/thread/{thread_id}/read")
 async def mark_read(thread_id: str) -> dict[str, bool]:
+    """Marks the conversation read here and in Instantly's Unibox."""
     _check_thread(thread_id)
     try:
         await instantly.mark_thread_read(thread_id)
@@ -659,6 +709,34 @@ async def mark_read(thread_id: str) -> dict[str, bool]:
             if e.get("thread_id") == thread_id:
                 e["unread"] = False
         await SNAPSHOTS.put(snap)
+    forget()
+    return {"ok": True}
+
+
+@router.post("/inbox/thread/{thread_id}/unread")
+async def mark_unread(thread_id: str) -> dict[str, bool]:
+    """Marks the lead's newest email in the conversation unread, here and in Instantly's Unibox."""
+    _check_thread(thread_id)
+    snap = await SNAPSHOTS.get("received") or {}
+    if not snap.get("emails"):  # this server hasn't read the emails yet
+        try:
+            await synced("received")
+        except ConnectorError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        snap = await SNAPSHOTS.get("received") or {}
+    mine = [e for e in snap.get("emails") or [] if e.get("thread_id") == thread_id]
+    if not mine:
+        raise HTTPException(404, "This conversation has no email from the lead to mark unread.")
+    newest = max(mine, key=lambda e: e["at"])
+    try:
+        await instantly.set_email_unread(newest["id"], True)
+    except ConnectorError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    newest["unread"] = True
+    try:
+        await SNAPSHOTS.put(snap)
+    except StoreError as exc:
+        log.warning("unread_mark_unsaved", error=str(exc)[:200])
     forget()
     return {"ok": True}
 

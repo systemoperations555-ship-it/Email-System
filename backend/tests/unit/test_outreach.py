@@ -319,6 +319,58 @@ def test_mark_read(monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]) -> Non
     assert c.get("/api/outreach/inbox").json()["threads"][0]["unread"] is False
 
 
+def test_a_lead_email_in_the_manual_list_is_not_our_reply() -> None:
+    received = [o.compact(e) for e in RECEIVED]
+    # Instantly's "manual" list also holds the lead's emails (ue_type 2): they must not count as answers.
+    manual = [o.compact(e) for e in [*MANUAL, email("x1", "t1", 0.5, "lead again", ue=2)]]
+    rows = {t["id"]: t for t in o.build_threads(received, manual, {})}
+    assert rows["t1"]["answered"] is False and rows["t1"]["our_reply_at"] is None
+    assert rows["t3"]["answered"] is True
+
+
+def test_answered_in_instantly_counts_as_read() -> None:
+    received = [o.compact(e) for e in [email("r9", "t9", 2, "Call me?", unread=1)]]
+    manual = [o.compact(email("m9", "t9", 1, "Sure, calling.", ue=3))]  # sent from Instantly's Unibox
+    row = o.build_threads(received, manual, {})[0]
+    assert row["answered"] is True and row["unread"] is False
+
+
+def test_read_marks_made_in_instantly_reach_the_inbox(
+    monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]
+) -> None:
+    c = _client(monkeypatch)
+    rows = {t["id"]: t for t in c.get("/api/outreach/inbox").json()["threads"]}
+    assert rows["t1"]["unread"] is True and rows["t2"]["unread"] is False
+    monkeypatch.setattr(o, "UNREAD_SYNC_S", 0.0)
+    fake["received"] = [
+        {**e, "is_unread": 0 if e["id"] == "r1" else 1 if e["id"] == "r2" else e["is_unread"]}
+        for e in fake["received"]
+    ]  # opened t1 in Instantly, marked t2 unread there
+    o.forget()
+    rows = {t["id"]: t for t in c.get("/api/outreach/inbox").json()["threads"]}
+    assert rows["t1"]["unread"] is False and rows["t2"]["unread"] is True
+    assert any(call.get("is_unread") == "true" for call in fake["calls"])
+
+
+def test_mark_unread_marks_the_leads_newest_email(
+    monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]
+) -> None:
+    marked: list[tuple[str, bool]] = []
+
+    async def set_email_unread(i: str, unread: bool) -> Any:
+        marked.append((i, unread))
+        return {}
+
+    monkeypatch.setattr(instantly, "set_email_unread", set_email_unread)
+    c = _client(monkeypatch)
+    c.post("/api/outreach/inbox/thread/t1/read")
+    assert c.post("/api/outreach/inbox/thread/t1/unread").json() == {"ok": True}
+    assert marked == [("r1", True)]  # r1 is the newer of t1's two emails
+    t1 = next(t for t in c.get("/api/outreach/inbox").json()["threads"] if t["id"] == "t1")
+    assert t1["unread"] is True
+    assert c.post("/api/outreach/inbox/thread/nothing-here/unread").status_code == 404
+
+
 def test_reply_is_refused_and_never_queued_while_sending_is_off(
     monkeypatch: pytest.MonkeyPatch, fake: dict[str, Any]
 ) -> None:

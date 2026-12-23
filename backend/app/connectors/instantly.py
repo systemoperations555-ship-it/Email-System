@@ -119,6 +119,11 @@ async def mark_thread_read(thread_id: str) -> Any:
     return await _request("POST", f"/emails/threads/{path_id(thread_id)}/mark-as-read")
 
 
+async def set_email_unread(email_id: str, unread: bool) -> Any:
+    """Marks one email unread (or read) in the Unibox."""
+    return await _request("PATCH", f"/emails/{path_id(email_id)}", json={"is_unread": 1 if unread else 0})
+
+
 async def campaign_steps(campaign_id: str) -> Any:
     """Sent, opened, replies and clicks per step and variant of one campaign."""
     return await _request("GET", "/campaigns/analytics/steps", params={"campaign_id": campaign_id})
